@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>曲有名 Mojitune</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%23b3402a'/><text x='16' y='23' font-size='19' text-anchor='middle' fill='white'>曲</text></svg>">
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<header>
+  <h1><b>曲有名</b> <span>Mojitune</span></h1>
+  <nav id="tabs">
+    <button data-tab="review" class="on">确认</button>
+    <button data-tab="out">输出</button>
+    <button data-tab="set">扫描与设置</button>
+  </nav>
+  <div id="job" hidden><span></span><progress></progress><button id="stop">停止</button></div>
+</header>
+
+<main id="review">
+  <aside>
+    <div class="total"><b id="n-ok">0</b> / <span id="n-all">0</span> 首已通过</div>
+    <div class="meter"><i></i></div>
+    <div id="filters"></div>
+  </aside>
+  <section>
+    <div class="bar">
+      <input id="q" type="search" placeholder="搜歌名、歌手、文件路径">
+      <select id="status" aria-label="处理状态"><option value="">全部状态</option><option value="pending" selected>待确认</option><option value="approved">已通过</option><option value="skipped">已跳过</option><option value="merged">已合并</option></select>
+      <select id="level" aria-label="把握"><option value="">全部把握</option><option value="high">把握高</option><option value="mid">把握中</option><option value="low">把握低</option><option value="none">未识别</option></select>
+      <span class="grow"></span>
+      <button id="merge">合并重复的歌</button>
+      <button id="lookup">联网核实这一组</button>
+      <button id="batch" class="main"></button>
+    </div>
+    <div id="bulk" hidden>
+      <b id="b-n"></b><button id="b-all"></button><button id="b-none">取消选择</button><span class="grow"></span>
+      <button data-b="edit">改歌手 / 专辑</button><button data-b="skip">跳过</button><button data-b="back">退回</button><button data-b="del">删除</button><button data-b="ok" class="main">通过</button>
+    </div>
+    <p id="hint" class="hint"></p>
+    <table>
+      <thead><tr><th><input type="checkbox" id="pick-page" aria-label="选中这一页"></th><th>改前</th><th>改后</th><th>依据</th><th>把握</th><th></th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+    <div class="pager"><button id="prev">上一页</button><span id="page"></span><button id="next">下一页</button><span class="hint">键盘：↑↓ 选择，回车通过，X 勾选，S 跳过，Delete 删除，空格试听，←→ 跳 10 秒</span></div>
+  </section>
+</main>
+
+<main id="out" hidden>
+  <div class="card">
+    <h2>输出到新文件夹</h2>
+    <p><b id="o-n"></b>。输出时会复制已通过的歌，写好标签，按“歌手 / 专辑 / 序号 歌名.mp3”命名。wma、flac、ape 等会转成 mp3。原文件不改动。</p>
+    <div class="row"><input id="o-dir" placeholder="例如 ~/Music/曲有名"><button id="o-go" class="main">开始输出</button></div>
+  </div>
+  <div class="card"><h2>输出记录</h2><div id="runs"></div></div>
+  <div class="card">
+    <h2>已输出的要不要更新</h2>
+    <p>输出后又改过信息的，会重新写一份；重复的只留更好的一份。旧文件在你确认后移到废纸篓，原音乐文件夹不受影响。</p>
+    <div id="changes"></div>
+  </div>
+  <div class="card">
+    <h2>原 wma 要不要删除</h2>
+    <p>下面这些已转成 mp3，时长、解码和标签都核对过。默认保留；选中并确认后移到废纸篓，不会直接抹掉。</p>
+    <div id="wma"></div>
+  </div>
+</main>
+
+<main id="set" hidden>
+  <div class="card">
+    <h2>扫描音乐文件夹</h2>
+    <p>只读取，不改动里面的任何文件。重新扫描时没变过的文件会保留你的确认结果。</p>
+    <div class="row"><input id="s-dir" placeholder="例如 ~/Downloads/music"><button id="s-go" class="main">开始扫描</button></div>
+    <div id="s-info"></div>
+  </div>
+  <div class="card">
+    <h2>声音指纹识别</h2>
+    <p>用来认出没有歌名的文件，只发送指纹，不上传音频。需要在 <a href="https://acoustid.org/new-application" target="_blank" rel="noreferrer">acoustid.org</a> 免费注册一个应用拿到 key，仅限非商业用途。</p>
+    <div class="row"><input id="k" placeholder="粘贴 AcoustID 的 API key" autocomplete="off"><button id="k-go">验证并保存</button><button id="k-no" hidden>清除</button><span id="k-ok" class="hint"></span></div>
+  </div>
+  <div class="card"><h2>本机工具</h2><div id="tools"></div></div>
+</main>
+
+<dialog id="edit"><form method="dialog">
+  <h2>手动修改</h2><p id="e-path" class="path"></p>
+  <label>歌名<input name="title"></label><label>歌手<input name="artist"></label>
+  <label>专辑<input name="album"></label>
+  <div class="two"><label>序号<input name="track" inputmode="numeric"></label><label>年份<input name="year" inputmode="numeric"></label></div>
+  <div class="end"><button value="cancel" formnovalidate>取消</button><button value="save">保存</button><button value="ok" class="main">保存并通过</button></div>
+</form></dialog>
+<dialog id="many"><form method="dialog">
+  <h2>批量修改</h2><p id="m-text"></p>
+  <label>歌手<input name="artist"></label><label>专辑<input name="album"></label><label>年份<input name="year" inputmode="numeric"></label>
+  <div class="end"><button value="cancel" formnovalidate>取消</button><button value="save" class="main">保存</button></div>
+</form></dialog>
+<dialog id="ask"><form method="dialog"><h2></h2><p></p><div class="end"><button value="no">取消</button><button value="yes" class="main"></button></div></form></dialog>
+<div id="player" hidden>
+  <button id="p-go" class="play" aria-label="播放或暂停">▶</button><div id="p-name"></div>
+  <span id="p-now">0:00</span><input id="p-bar" type="range" min="0" max="1" step="0.1" value="0" aria-label="播放进度"><span id="p-all">0:00</span>
+</div>
+<audio id="audio"></audio>
+<div id="toast" role="status"></div>
+<script src="/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,136 @@
+import json
+import threading
+import urllib.error
+import urllib.request
+
+import pytest
+
+from mojitune import server
+
+
+@pytest.fixture
+def site(tmp_path):
+    port = server.free_port(18730)
+    s = server.make(tmp_path / "t.db", port)
+
+    threading.Thread(target=s.serve_forever, daemon=True).start()
+    db = server.store.connect(tmp_path / "t.db")
+    for i, (level, p) in enumerate([("high", {"title": "a", "artist": "b"}), ("low", {"title": "c", "artist": "d"}), ("none", {"title": "e"})], 1):
+        prop = {k: {"value": v, "basis": "x", "level": level if level != "none" else "high"} for k, v in p.items()}
+        db.execute("INSERT INTO tracks(id,root,path,ext,tags,proposal,level) VALUES(?,?,?,?,?,?,?)",
+                   (i, str(tmp_path), f"{i}.mp3", ".mp3", "{}", json.dumps(prop), level))
+    db.commit()
+
+    def call(path, body=None, headers=None):
+        req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=None if body is None else json.dumps(body).encode(),
+                                     headers={"Content-Type": "application/json", **(headers or {})})
+        try:
+            with urllib.request.urlopen(req) as r:
+                return r.status, json.load(r)
+        except urllib.error.HTTPError as e:
+            return e.code, json.load(e)
+    yield call
+    s.shutdown()
+
+
+def test_batch_only_takes_high(site):
+    assert site("/api/status", {"status": "approved", "batch": {"filter": "all"}})[1] == {"changed": 1}
+    assert site("/api/summary")[1]["status"] == {"approved": 1, "pending": 2}
+
+
+def test_cannot_approve_without_artist(site):
+    assert site("/api/status", {"status": "approved", "ids": [3]})[0] == 400
+    assert site("/api/edit", {"id": 3, "fields": {"artist": "王菲"}})[1]["level"] == "high"
+    assert site("/api/status", {"status": "approved", "ids": [3]})[0] == 200
+
+
+def test_other_sites_are_refused(site):
+    assert site("/api/summary", headers={"Origin": "https://evil.example"})[0] == 403
+    assert site("/api/summary", headers={"Host": "evil.example"})[0] == 403
+
+
+def test_trash_needs_confirmation(site):
+    assert site("/api/trash", {"ids": [1]})[0] == 400
+    assert site("/api/trash", {"ids": [1], "confirm": True})[0] == 400      # 没转换过的不在清单里
+
+
+def test_lookup_fills_blanks_only(tmp_path, monkeypatch):
+    app = server.App(tmp_path / "t.db")
+    f = lambda v: {"value": v, "basis": "原标签", "level": "high"}
+    for i, extra in enumerate([{}, {"album": f("旧专辑")}, {"album": f("唱游")}], 1):
+        app.db.execute("INSERT INTO tracks(id,root,path,ext,tags,proposal,level,has_cover) VALUES(?,'/',?,'.mp3','{}',?,'high',0)",
+                       (i, str(i), json.dumps({"title": f("红豆"), "artist": f("王菲"), **extra}, ensure_ascii=False)))
+    app.db.execute("INSERT INTO tracks(id,root,path,ext,tags,proposal,level,edited) VALUES(4,'/','4','.mp3','{}','{}','high',1)")
+    hit = {"title": "紅豆", "artist": "王菲", "album": "唱遊", "year": "1998", "track": 5, "cover": "https://x/y", "level": "high", "basis": "测试"}
+    monkeypatch.setattr(server.online, "lookup_text", lambda *a: hit)
+    assert app.lookup(lambda d, t: None, {"level": "high"})["improved"] == 2
+    got = [{k: v["value"] for k, v in json.loads(r[0]).items()} for r in app.db.execute("SELECT proposal FROM tracks ORDER BY id")]
+    assert got[0]["album"] == "唱游" and got[0]["year"] == "1998" and got[0]["title"] == "红豆"
+    assert got[1] == {"title": "红豆", "artist": "王菲", "album": "旧专辑"}
+    assert got[2]["cover"] and got[2]["year"] == "1998"
+    assert got[3] == {}
+
+
+def test_merged_song_can_be_put_back(site, tmp_path):
+    db = server.store.connect(tmp_path / "t.db")
+    db.execute("UPDATE tracks SET status='merged',merged_into=2 WHERE id=1")
+    db.commit()
+    assert site("/api/tracks?status=merged")[1]["total"] == 1
+    assert site("/api/status", {"status": "pending", "ids": [1]})[0] == 200
+    assert db.execute("SELECT status,merged_into FROM tracks WHERE id=1").fetchone()[:] == ("pending", None)
+
+
+def test_delete_needs_confirm(site):
+    assert site("/api/delete", {"ids": [2]})[0] == 400
+    assert site("/api/delete", {"ids": [2], "confirm": True}) == (200, {"moved": 0})
+    assert site("/api/tracks")[1]["total"] == 2
+
+
+def test_non_mp3_can_be_heard_whole_and_seeked(tmp_path):
+    import shutil
+    import subprocess
+    if not shutil.which("ffmpeg"):
+        pytest.skip("需要 ffmpeg")
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=duration=100", "-b:a", "64k", str(tmp_path / "a.wma")], check=True)
+    port = server.free_port(18790)
+    s = server.make(tmp_path / "h.db", port)
+    threading.Thread(target=s.serve_forever, daemon=True).start()
+    db = server.store.connect(tmp_path / "h.db")
+    db.execute("INSERT INTO tracks(id,root,path,ext) VALUES(1,?,'a.wma','.wma')", (str(tmp_path),))
+    db.commit()
+    req = urllib.request.Request(f"http://127.0.0.1:{port}/api/audio/1", headers={"Range": "bytes=1500000-1500099"})
+    with urllib.request.urlopen(req) as r:
+        assert r.status == 206 and len(r.read()) == 100
+        assert int(r.headers["Content-Range"].split("/")[1]) > 1_590_000      # 100 秒整首，不是前 90 秒
+    s.shutdown()
+
+
+def test_bulk_status_and_edit(site):
+    # 第 3 首缺歌手：其余照常通过，只把它报出来
+    assert site("/api/status", {"status": "approved", "ids": [1, 2, 3]})[1] == {"changed": 2, "missing": [3]}
+    assert site("/api/summary")[1]["status"] == {"approved": 2, "pending": 1}
+    assert site("/api/status", {"status": "pending", "ids": [1, 2]})[1]["changed"] == 2
+    assert site("/api/edit", {"ids": [2, 3], "fields": {"artist": "佚名", "album": " "}})[1] == {"changed": 2}
+    rows = {r["id"]: r["proposal"] for r in site("/api/tracks")[1]["rows"]}
+    assert rows[2]["artist"]["value"] == rows[3]["artist"]["value"] == "佚名" and rows[2]["title"]["value"] == "c" and "album" not in rows[2]
+    assert rows[1]["artist"]["value"] == "b"
+    assert site("/api/edit", {"ids": [1, 2], "fields": {"title": "x"}})[0] == 400
+
+
+def test_key_is_checked_before_saving(tmp_path, monkeypatch):
+    app = server.App(tmp_path / "t.db")
+    saved = lambda: server.store.setting(app.db, "acoustid_key")
+
+    def works(key):
+        if key == "offline":
+            raise server.online.Offline("x")
+        return key == "good"
+    monkeypatch.setattr(server.online, "key_works", works)
+    app.post("/api/settings", {"acoustid_key": " good "})
+    assert saved() == "good"
+    for key in ("bad", "offline", "", "  "):                      # 验证不过、连不上、空着，都不动原来的
+        with pytest.raises(ValueError):
+            app.post("/api/settings", {"acoustid_key": key})
+        assert saved() == "good"
+    app.post("/api/settings", {"clear": True})
+    assert not saved()

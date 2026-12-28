@@ -1,0 +1,13 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.db
+*.db-*
+.DS_Store
+*.mp3
+*.wma
+local/
+开发记录.md
+音乐整理工具-开工说明.md
+.playwright-mcp/
