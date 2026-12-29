@@ -19,7 +19,7 @@ get() {     # 网址 sha256 → 当前文件夹里的文件
 fpcalc() {  # 平台名 扩展名 sha256
   local n="chromaprint-fpcalc-$CHROMAPRINT-$1"
   get "https://github.com/acoustid/chromaprint/releases/download/v$CHROMAPRINT/$n.$2" "$3"
-  if [ "$2" = zip ]; then unzip -qo "$n.zip"; else tar xf "$n.tar.gz"; fi
+  if [ "$2" = zip ]; then 7z x -y "$n.zip" >/dev/null; else tar xf "$n.tar.gz"; fi
   cp "$n"/fpcalc* ../bin/
 }
 
@@ -54,7 +54,7 @@ MINGW*|MSYS*)
   n=ffmpeg-n9.1-7-gb19b76de55-win64-lgpl-shared-9.1
   # BtbN 每月最后一天的版本会长期保留，平时的只留两周
   get "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/$n.zip" 6a8af335105d39a89a4314b03d913e5e2d37a54301ba3c88e9d4a02b04fdced7
-  unzip -qo "$n.zip"
+  7z x -y "$n.zip" >/dev/null
   cp "$n"/bin/{ffmpeg.exe,ffprobe.exe,*.dll} ../bin/
   cp "$n/LICENSE.txt" ../licenses/FFmpeg-LICENSE.txt
   ;;

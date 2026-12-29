@@ -9,7 +9,7 @@ if [ "$(uname)" = Darwin ]; then
   ditto -x -k "dist/$name.zip" "$t"
   exe="$t/$name/Mojitune.app/Contents/MacOS/Mojitune"
 else
-  unzip -q "dist/$name.zip" -d "$t"
+  7z x -y "-o$(cygpath -m "$t")" "dist/$name.zip" >/dev/null
   t=$(cygpath -m "$t")
   exe="$t/$name/Mojitune.exe"
 fi
