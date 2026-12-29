@@ -150,13 +150,13 @@ $("#status").onchange=$("#level").onchange=reset; let qt; $("#q").oninput=()=>{c
 $("#prev").onclick=()=>{S.last=null;S.offset-=S.limit;S.cur=0;load()}; $("#next").onclick=()=>{S.last=null;S.offset+=S.limit;S.cur=0;load();scrollTo(0,0)};
 $("#batch").onclick=async()=>{ if(await ask(`通过 ${S.batch} 首？`,"只包括当前这一组里把握高、还没处理的歌。通过后还能退回，也不会改动原文件。","通过")){const r=await api("status",{status:"approved",batch:query()});toast(`通过了 ${r.changed} 首`);S.offset=0;await Promise.all([load(),summary()])}};
 $("#lookup").onclick=async()=>{ const n=Math.max(1,Math.round(S.total*4/60)); if(await ask("联网核实？",`对当前这一组里待确认的歌，按歌名、歌手查公开曲库，补专辑、年份和封面。只发送歌名、歌手${S.sum.has_key?"和声音指纹":""}，不上传音频。对方限速，${S.total} 首大约要 ${n} 分钟，可以随时停止。`,"开始")){await api("lookup",query());poll()}};
-$("#merge").onclick=async()=>{ if(await ask("合并重复的歌？","按声音找出同一段录音，每组留音质最好的一首，其余标成“已合并”，不再输出，缺的信息互相补齐。原文件不改动，可以逐首退回。歌名互相矛盾又判断不了的不合并。","合并")){await api("merge",{});poll()}};
+$("#merge").onclick=async()=>{ if(await ask("合并重复的歌？","按声音找出同一段录音，每组留音质最好的一首，其余标成“已合并”，不再输出，缺的信息互相补齐。选过输出文件夹的，也会和里面已有的歌比对。原文件不改动，可以逐首退回。歌名互相矛盾又判断不了的不合并。","合并")){await api("merge",{});poll()}};
 $("#tabs").onclick=e=>{const t=e.target.dataset.tab;if(!t)return;$$("#tabs button").forEach(b=>b.classList.toggle("on",b===e.target));for(const m of["review","out","set"])$("#"+m).hidden=m!==t;if(t==="out")wma();if(t==="set")batches();summary()};
 async function batches() {
   const l=await api("batches");
   $("#batches").innerHTML=l.length?`<table>${l.map(b=>`<tr><td style="white-space:nowrap">${b.name.replace(/^(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d).*/,"$1-$2-$3 $4:$5")} 存档</td><td class="path">${b.count} 首 · ${esc(b.root||"")}</td><td style="text-align:right"><button data-name="${esc(b.name)}">切回来</button></td></tr>`).join("")}</table>`:"";
 }
-$("#n-go").onclick=async()=>{ if(await ask("开始新的一批？","现在的记录会存档，页面清空，再扫描新的文件夹就行。歌曲文件不受影响。\n\n新的一批不会和以前的歌比对重复，也不能撤销以前的输出；切回来以后就可以。","开始")){await api("batch",{});location.reload()} };
+$("#n-go").onclick=async()=>{ if(await ask("开始新的一批？","现在的记录会存档，页面清空，再扫描新的文件夹就行。歌曲文件不受影响。\n\n输出到同一个文件夹时，会自动和里面已有的歌比对，重复的不再输出。要撤销以前的输出，切回那一批就可以。","开始")){await api("batch",{});location.reload()} };
 $("#batches").onclick=async e=>{ const n=e.target.dataset.name; if(n&&await ask("切回这一批？","现在的记录会先存档，再换成这一批。歌曲文件不受影响。","切回来")){await api("batch",{name:n});location.reload()} };
 $("#s-go").onclick=async()=>{await api("scan",{folder:$("#s-dir").value});poll()};
 $("#k-go").onclick=async()=>{ const b=$("#k-go"); b.disabled=true; try{await api("settings",{acoustid_key:$("#k").value});$("#k").value="";summary();toast("验证通过，已保存在本机")}finally{b.disabled=false} };
@@ -189,7 +189,7 @@ let polling; async function poll() {
   if(polling)return; polling=true;
   for(let first=true;;first=false){ const j=await api("job"), el=$("#job");
     if(!j.running){el.hidden=true; polling=false; if(first&&!j.result&&!j.error)return;
-      if(j.error)toast(`${j.name}没有完成：${j.error}`); else if(j.result){const r=j.result;toast({扫描:`扫描完成，${r.audio} 首`,联网识别:`联网核实完成：补全或核实 ${r.improved} 首，没查到 ${r.not_found} 首${r.failed?`，网络失败 ${r.failed} 首`:""}`,合并重复:`合并了 ${r.merged} 首${r.conflicts?`，${r.conflicts} 组歌名矛盾没有合并`:""}`,更新已输出:`改了 ${r.updated} 首，去掉重复 ${r.dropped} 首${r.kept?.length?`，${r.kept.length} 首没有动`:""}`,处理:`处理成功 ${r.ok} 首${r.failed?`，失败 ${r.failed} 首`:""}`,解压:`${r.zips} 个 zip，解出 ${r.audio} 首${r.audio?"。接着点“开始扫描”":""}`,输出:`输出成功 ${r.ok} 首${r.failed?`，失败 ${r.failed} 首`:""}`,撤销:`${r.restored?`还原了 ${r.restored} 首的标签`:`移走了 ${r.moved} 个文件`}${r.kept?.length?`，${r.kept.length} 个没有动`:""}`}[j.name]); if(j.name==="解压"){if(r.audio)$("#s-dir").value=r.out;if(r.notes.length)ask("解压结果",r.notes.join("\n")+(r.audio?"\n\n接着点“开始扫描”，扫描解压出来的文件夹。":""),"知道了")}}
+      if(j.error)toast(`${j.name}没有完成：${j.error}`); else if(j.result){const r=j.result;toast({扫描:`扫描完成，${r.audio} 首`,联网识别:`联网核实完成：补全或核实 ${r.improved} 首，没查到 ${r.not_found} 首${r.failed?`，网络失败 ${r.failed} 首`:""}`,合并重复:`合并了 ${r.merged} 首${r.conflicts?`，${r.conflicts} 组歌名矛盾没有合并`:""}`,更新已输出:`改了 ${r.updated} 首，去掉重复 ${r.dropped} 首${r.kept?.length?`，${r.kept.length} 首没有动`:""}`,处理:`处理成功 ${r.ok} 首${r.failed?`，失败 ${r.failed} 首`:""}`,解压:`${r.zips} 个 zip，解出 ${r.audio} 首${r.audio?"。接着点“开始扫描”":""}`,输出:`输出成功 ${r.ok} 首${r.known?`，${r.known} 首输出文件夹里已经有了，没有重复输出`:""}${r.failed?`，失败 ${r.failed} 首`:""}`,撤销:`${r.restored?`还原了 ${r.restored} 首的标签`:`移走了 ${r.moved} 个文件`}${r.kept?.length?`，${r.kept.length} 个没有动`:""}`}[j.name]); if(j.name==="解压"){if(r.audio)$("#s-dir").value=r.out;if(r.notes.length)ask("解压结果",r.notes.join("\n")+(r.audio?"\n\n接着点“开始扫描”，扫描解压出来的文件夹。":""),"知道了")}}
       S.offset=0; await Promise.all([load(),summary()]); if(!$("#out").hidden)wma(); return}
     el.hidden=false; el.querySelector("span").textContent=`${j.name} ${j.done}/${j.total}`; const p=el.querySelector("progress"); p.max=j.total||1; p.value=j.done; $("#stop").hidden=j.name==="扫描"||j.name==="撤销"||j.name==="合并重复";
     await new Promise(r=>setTimeout(r,700)) }

@@ -111,7 +111,7 @@ def _conflict(titles):
 
 
 def merge(db, lock, judge=None):
-    """合并待确认的重复歌。已经输出过的不改状态，只记下 merged_into，由 export.changes 列给用户。
+    """合并待确认的重复歌；已通过的，只在同一首已经输出过时才合并。已经输出过的不改状态，只记下 merged_into，由 export.changes 列给用户。
 
     judge(一组歌的行) 返回标题正确的那些 id，用来裁定歌名矛盾；返回空就不合并。
     """
@@ -150,7 +150,7 @@ def merge(db, lock, judge=None):
         else:
             _complete(props, rows, keep, [i for i in trusted if i != keep], keep not in trusted)
         with lock:
-            if keep not in exported and rows[keep]["status"] == "pending":
+            if keep not in exported and (rows[keep]["status"] == "pending" or out and rows[keep]["edited"] != 1):
                 p = props[keep]
                 level = min((p[k]["level"] for k in ("title", "artist")), key=rank.get) if "title" in p and "artist" in p else "none"
                 db.execute("UPDATE tracks SET proposal=?,level=?,edited=CASE WHEN edited=1 THEN 1 ELSE 2 END WHERE id=?",
@@ -159,7 +159,8 @@ def merge(db, lock, judge=None):
                 if i in exported:                   # 只作标记，输出过的文件由用户确认后再处理
                     db.execute("UPDATE tracks SET merged_into=? WHERE id=?", (keep, i))
                 else:
-                    report["merged"] += db.execute("UPDATE tracks SET status='merged',merged_into=? WHERE id=? AND status='pending'", (keep, i)).rowcount
+                    report["merged"] += db.execute("UPDATE tracks SET status='merged',merged_into=? WHERE id=? AND status IN('pending',?)",
+                                                   (keep, i, "approved" if keep in exported else "pending")).rowcount
             db.commit()
     return report
 

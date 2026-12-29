@@ -54,6 +54,7 @@
     <div class="modes"><label><input type="radio" name="mode" value="new" checked> 输出到新文件夹（推荐）</label><label><input type="radio" name="mode" value="here"> 直接在原文件夹处理</label></div>
     <div id="m-new">
     <p><b id="o-n"></b>。输出时会复制已通过的歌，写好标签，按“歌手 / 专辑 / 序号 歌名.mp3”命名。wma、flac、ape 等会转成 mp3。原文件不改动。</p>
+    <p>可以一直用同一个输出文件夹：输出前会先和里面已有的歌比对，同一段录音不再输出第二份；新的音质明显更好时，会在下面列出旧的那份，由你确认换掉。第一次比对要多等几分钟。</p>
     <div class="row"><input id="o-dir" placeholder="例如 ~/Music/曲有名"><button class="pick-dir" data-for="o-dir">选择文件夹…</button><button id="o-go" class="main">开始输出</button></div>
     </div>
     <div id="m-here" hidden>

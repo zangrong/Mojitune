@@ -106,7 +106,8 @@ def read_one(args):
     return r
 
 
-def scan(db, root, progress=lambda done, total: None):
+def scan(db, root, progress=lambda done, total: None, skip=None):
+    """skip：登记输出文件夹时用，已经有记录的文件 {(设备号, 文件号)}；这时不改当前音乐文件夹。"""
     if not str(root).strip():               # 空路径会变成当前目录，双击打开时就是整个硬盘
         raise ValueError("先选音乐文件夹")
     root = str(Path(root).expanduser().resolve())
@@ -118,6 +119,10 @@ def scan(db, root, progress=lambda done, total: None):
         for f in sorted(files):
             if f.startswith(("._", ".mojitune-")) or f == ".DS_Store":
                 continue
+            if skip:
+                st = os.stat(os.path.join(d, f), follow_symlinks=False)
+                if (st.st_dev, st.st_ino) in skip:
+                    continue
             rel = os.path.relpath(os.path.join(d, f), root).replace(os.sep, "/")
             (audio if Path(f).suffix.lower() in AUDIO else other).append(rel)
     progress(0, len(audio))
@@ -149,9 +154,10 @@ def scan(db, root, progress=lambda done, total: None):
     # 已输出或已合并的，原文件清理掉以后仍保留记录
     db.executemany("""DELETE FROM tracks WHERE root=? AND path=? AND status!='merged'
                       AND id NOT IN(SELECT track_id FROM exports WHERE ok=1 AND undone=0)""", [(root, p) for p in gone])
-    db.execute("DELETE FROM others WHERE root=?", (root,))
-    db.executemany("INSERT INTO others(root,path) VALUES(?,?)", [(root, p) for p in other])
-    db.execute("INSERT OR REPLACE INTO settings VALUES('root',?)", (root,))
+    if skip is None:
+        db.execute("DELETE FROM others WHERE root=?", (root,))
+        db.executemany("INSERT INTO others(root,path) VALUES(?,?)", [(root, p) for p in other])
+        db.execute("INSERT OR REPLACE INTO settings VALUES('root',?)", (root,))
     db.commit()
     progress(len(audio), len(audio))
     return {"audio": len(audio), "new": len(todo), "removed": len(gone), "other": len(other)}

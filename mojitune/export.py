@@ -18,7 +18,7 @@ from pathlib import Path
 from send2trash import send2trash
 from tinytag import TinyTag
 
-from .scan import AUDIO, audio_range, hashes
+from .scan import AUDIO, audio_range, hashes, scan
 
 BITRATES = (32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320)
 BITRATES_LOW = (16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160)    # 采样率低于 32k 时可用
@@ -246,12 +246,47 @@ def waiting(db, lock):
     return todo, rows
 
 
+def adopt(db, lock, out, progress=lambda d, t: None):
+    """把输出文件夹里已有、但这份记录不认识的歌登记成“已输出”，之后才能和新歌比对重复。只读，不改文件。返回新登记的首数。"""
+    out = str(Path(out).expanduser().resolve())
+    if not os.path.isdir(out):
+        return 0
+    with lock:
+        live = db.execute("SELECT e.id,e.dst,t.root,t.path FROM exports e JOIN tracks t ON t.id=e.track_id WHERE e.ok=1 AND e.undone=0").fetchall()
+    skip = set()
+    for r in live:
+        own = r["root"] == out and r["dst"] == os.path.join(out, r["path"])
+        try:
+            st = os.stat(r["dst"])
+            if not own:                                 # 按文件号认，不怕路径的大小写或编码写法不同
+                skip.add((st.st_dev, st.st_ino))
+        except OSError:
+            if own:                                     # 登记过、后来被用户拿走的
+                db.execute("DELETE FROM exports WHERE id=?", (r["id"],))
+    scan(db, out, progress, skip)
+    with lock:
+        rows = db.execute("""SELECT * FROM tracks WHERE root=? AND (status='pending' OR status='approved'
+                             AND id NOT IN(SELECT track_id FROM exports WHERE ok=1 AND undone=0))""", (out,)).fetchall()
+        for r in rows:
+            p = {k: {"value": v, "basis": "输出文件夹里已有", "level": "high"} for k, v in json.loads(r["tags"]).items()}
+            mine = r["proposal"] if r["edited"] or r["status"] == "approved" else None      # 用户改过、通过的信息保留
+            db.execute("UPDATE tracks SET status='approved',edited=1,merged_into=NULL,level=?,proposal=? WHERE id=?",
+                       ("high" if "title" in p and "artist" in p else "none", mine or json.dumps(p, ensure_ascii=False), r["id"]))
+            db.execute("DELETE FROM exports WHERE track_id=? AND undone=0", (r["id"],))
+            path = os.path.join(out, r["path"])
+            db.execute("INSERT INTO exports(run,track_id,src,dst,before,after,dst_sha256,converted,ok) VALUES('',?,?,?,?,?,?,0,1)",
+                       (r["id"], path, path, r["tags"], json.dumps(values(p), ensure_ascii=False), r["sha256"]))
+        db.commit()
+    return len(rows)
+
+
 def export(db, lock, out, progress=lambda d, t: None, stopped=lambda: False):
     todo, rows = waiting(db, lock)
     if not rows:
         raise ValueError("还没有通过的歌，先在“确认”里通过一些")
-    for root in {r["root"] for r in rows}:
-        out = check_out(root, out)
+    out = Path(out).expanduser().resolve()
+    for root in {r["root"] for r in todo}:
+        check_out(root, out)
     run = time.strftime("%Y%m%d-%H%M%S")
     taken, jobs, skipped = set(), [], len(rows) - len(todo)
     for r in todo:
@@ -421,6 +456,8 @@ def write_log(db, lock, run, out):
 
 def undo(db, lock, run, trash=to_trash):
     """把这次输出的文件移到废纸篓。输出后又被改过的不动，列出来。"""
+    if not run:                         # 空的是 adopt 登记的，本来就在那里，不是这里输出的
+        raise ValueError("没有这次输出")
     with lock:
         rows = db.execute("SELECT * FROM exports WHERE run=? AND ok=1 AND undone=0", (run,)).fetchall()
         saved = {b["export_id"]: b for b in db.execute("SELECT b.* FROM backups b JOIN exports e ON e.id=b.export_id WHERE e.run=?", (run,))}
@@ -495,6 +532,7 @@ def apply_changes(db, lock, out, progress=lambda d, t: None, stopped=lambda: Fal
     """要由用户确认后才调用。新文件核对通过后，旧文件才移到废纸篓；输出后被人改过的文件不动。"""
     todo = changes(db, lock)
     out, run, cache = out and Path(out).expanduser().resolve(), time.strftime("%Y%m%d-%H%M%S"), {}
+    freed = []
     count, kept, total = {"updated": 0, "dropped": 0, "failed": 0}, [], len(todo["update"]) + len(todo["drop"])
     for n, item in enumerate(todo["drop"] + todo["update"], 1):
         if stopped():
@@ -508,7 +546,7 @@ def apply_changes(db, lock, out, progress=lambda d, t: None, stopped=lambda: Fal
             kept.append(str(old))
             continue
         if "keep" in item:
-            if not Path(item["keep"]).exists():
+            if not Path(item["keep"]).exists() or old.samefile(item["keep"]):
                 kept.append(str(old))
                 continue
             trash(old)
@@ -517,6 +555,7 @@ def apply_changes(db, lock, out, progress=lambda d, t: None, stopped=lambda: Fal
                 db.execute("UPDATE tracks SET status='merged' WHERE id=?", (r["id"],))
                 db.commit()
             count["dropped"] += 1
+            freed.append((Path(item["keep"]), old))
         else:
             tags, src = values(json.loads(r["proposal"])), os.path.join(r["root"], r["path"])
             if r["here"]:
@@ -555,6 +594,12 @@ def apply_changes(db, lock, out, progress=lambda d, t: None, stopped=lambda: Fal
                 d.rmdir()
             except OSError:
                 break
+    for keep, old in freed:                             # “歌名 (2).mp3”替下了“歌名.mp3”，就用回原来的名字
+        if keep.parent == old.parent and re.fullmatch(re.escape(old.stem) + r" \(\d+\)", keep.stem) and keep.exists() and not old.exists():
+            with lock:
+                keep.rename(old)
+                db.execute("UPDATE exports SET dst=? WHERE dst=? AND ok=1 AND undone=0", (str(old), str(keep)))
+                db.commit()
     if out and db.execute("SELECT 1 FROM exports WHERE run=?", (run,)).fetchone():
         write_log(db, lock, run, out)
     return {**count, "kept": kept}

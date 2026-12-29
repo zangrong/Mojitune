@@ -77,7 +77,7 @@ class App:
             if name is None:
                 for t in ("tracks", "others", "exports", "backups"):
                     self.db.execute(f"DELETE FROM {t}")
-                self.db.execute("DELETE FROM settings WHERE key IN('root','out')")
+                self.db.execute("DELETE FROM settings WHERE key='root'")          # 输出文件夹留着，下一批通常还输出到那里
             else:
                 key = store.setting(self.db, "acoustid_key")
                 old = store.connect(self.archive / name)
@@ -144,7 +144,7 @@ class App:
                 others[e] = others.get(e, 0) + 1
             runs = [dict(r) for r in self.db.execute(
                 """SELECT run,sum(ok) ok,sum(1-ok) failed,sum(undone) undone,min(dst) dst,
-                   max(ok AND id IN(SELECT export_id FROM backups)) here FROM exports GROUP BY run ORDER BY run DESC""")]
+                   max(ok AND id IN(SELECT export_id FROM backups)) here FROM exports WHERE run!='' GROUP BY run ORDER BY run DESC""")]
             return {"root": store.setting(self.db, "root"), "out": store.setting(self.db, "out"),
                     "has_key": bool(self.key()), "own_key": bool(store.setting(self.db, "acoustid_key")),
                     "tools": {t: bool(shutil.which(t)) for t in ("ffmpeg", "fpcalc")},
@@ -340,6 +340,13 @@ class App:
 
     # ---------- 合并重复 ----------
     def merge(self, progress):
+        out, root = store.setting(self.db, "out"), store.setting(self.db, "root")
+        try:
+            ex.check_out(root or "", out or "")
+        except ValueError:
+            pass                                    # 没选输出文件夹，或不能用，就只比对这一批
+        else:
+            ex.adopt(self.db, self.lock, out, progress)
         dedupe.fill_prints(self.db, self.lock, progress)
         key = self.key()
 
@@ -357,6 +364,16 @@ class App:
             return [r["id"] for r in rows if title(r) and any(title(r) in n or n in title(r) for n in names if n)]
         r = dedupe.merge(self.db, self.lock, judge)
         return {"merged": r["merged"], "conflicts": len(r["conflicts"]), "redundant": len(r["redundant"]), "better": len(r["better"])}
+
+    def export(self, progress, out):
+        """输出前先和输出文件夹里已有的歌比对，已经有的不再输出一份。"""
+        before = len(ex.waiting(self.db, self.lock)[0])
+        if before:
+            for (root,) in self.db.execute("SELECT DISTINCT root FROM tracks WHERE status='approved' AND id NOT IN(SELECT track_id FROM exports WHERE ok=1 AND undone=0)").fetchall():
+                ex.check_out(root, out)
+            self.merge(progress)
+        known = before - len(ex.waiting(self.db, self.lock)[0])
+        return {**ex.export(self.db, self.lock, out, progress, lambda: self.stop), "known": known}
 
     # ---------- 路由 ----------
     def post(self, path, b):
@@ -419,7 +436,7 @@ class App:
             with self.lock:
                 self.db.execute("INSERT OR REPLACE INTO settings VALUES('out',?)", (b["folder"],))
                 self.db.commit()
-            return self.start("输出", lambda pr: ex.export(self.db, self.lock, b["folder"], pr, lambda: self.stop))
+            return self.start("输出", lambda pr: self.export(pr, b["folder"]))
         if path == "/api/undo":
             return self.start("撤销", lambda pr: ex.undo(self.db, self.lock, b["run"]))
         if path == "/api/changes":

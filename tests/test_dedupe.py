@@ -33,13 +33,15 @@ def test_merge_keeps_best_and_never_touches_exported(tmp_path, monkeypatch):
     data = [(1, ".mp3", 128, {"title": f("红豆"), "artist": f("王菲"), "album": f("唱游")}, "pending"),
             (2, ".flac", 900, {"title": f("红豆", "low")}, "pending"),
             (3, ".mp3", 192, {"title": f("a"), "artist": f("b")}, "approved"), (4, ".mp3", 192, {"title": f("a"), "artist": f("b")}, "approved"),
-            (5, ".mp3", 128, {"title": f("黄沙"), "artist": f("c")}, "pending"), (6, ".mp3", 128, {"title": f("夜的第七章"), "artist": f("c")}, "pending")]
+            (5, ".mp3", 128, {"title": f("黄沙"), "artist": f("c")}, "pending"), (6, ".mp3", 128, {"title": f("夜的第七章"), "artist": f("c")}, "pending"),
+            (7, ".mp3", 128, {"title": f("稻香"), "artist": f("d"), "album": f("魔杰座")}, "approved"), (8, ".mp3", 320, {"title": f("稻香"), "artist": f("d")}, "approved"),
+            (9, ".mp3", 128, {"title": f("a"), "artist": f("b")}, "approved")]
     for i, ext, kb, p, st in data:
         db.execute("INSERT INTO tracks(id,path,ext,bitrate,proposal,level,status,has_cover,audio_sha256) VALUES(?,?,?,?,?,'high',?,0,?)",
                    (i, f"{i}{ext}", ext, kb, json.dumps(p), st, str(i)))
-    for i in (3, 4):
+    for i in (3, 4, 7):
         db.execute("INSERT INTO exports(track_id,ok) VALUES(?,1)", (i,))
-    monkeypatch.setattr(dedupe, "groups", lambda t, p: [([1, 2], 1.0), ([3, 4], 1.0), ([5, 6], 1.0)])
+    monkeypatch.setattr(dedupe, "groups", lambda t, p: [([1, 2], 1.0), ([3, 4], 1.0), ([5, 6], 1.0), ([7, 8], 1.0), ([9, 3], 1.0)])
     r = dedupe.merge(db, threading.RLock())
     st = {x["id"]: (x["status"], x["merged_into"]) for x in db.execute("SELECT * FROM tracks")}
     assert st[1] == ("merged", 2) and st[2] == ("pending", None)
@@ -47,6 +49,9 @@ def test_merge_keeps_best_and_never_touches_exported(tmp_path, monkeypatch):
     assert (best["title"]["level"], best["artist"]["value"], best["album"]["value"]) == ("high", "王菲", "唱游")
     assert st[3][0] == st[4][0] == "approved" and len(r["redundant"]) == 1
     assert r["conflicts"] == [[5, 6]]
+    better = json.loads(db.execute("SELECT proposal FROM tracks WHERE id=8").fetchone()[0])
+    assert st[8] == ("approved", None) and st[7] == ("approved", 8) and better["album"]["value"] == "魔杰座"     # 换成更好的，专辑沿用旧的
+    assert st[9] == ("merged", 3)                       # 已通过、但同一首输出过，不再输出
 
 
 def test_conflict_ignores_translations_and_subtitles():

@@ -209,3 +209,56 @@ def test_here_failures_leave_originals(lib):
     now = snapshot(d)
     assert set(now) == set(before)                                 # wma 还在，没留下半成品
     assert all(now[k] == before[k] for k in before if not k.endswith("01.a.mp3"))
+
+
+def test_new_batch_joins_songs_already_in_out(tmp_path):
+    from mojitune.server import App
+    out, trashed = tmp_path / "out", []
+
+    def noise(p, kbps, title, seed):
+        p.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run([ff, "-v", "error", "-f", "lavfi", "-i", f"aevalsrc='sin(2*PI*t*(300+200*sin({seed}*t)))*0.5':d=30", "-b:a", f"{kbps}k",
+                        "-metadata", f"title={title}", "-metadata", "artist=王菲", str(p)], check=True)
+
+    def batch(app, folder):
+        scan(app.db, folder)
+        analyze(app.db)
+        app.db.execute("UPDATE tracks SET status='approved',edited=1 WHERE status='pending'")
+        app.db.commit()
+        return app.export(lambda d, t: None, str(out))
+
+    app = App(tmp_path / "t.db")
+    app.key = lambda: None
+    app.db.execute("INSERT INTO settings VALUES('out',?)", (str(out),))
+    noise(tmp_path / "a/闷.mp3", 64, "闷", 1.7)
+    noise(tmp_path / "a/红豆.mp3", 192, "红豆", 0.9)
+    assert batch(app, tmp_path / "a")["ok"] == 2
+    assert app.export(lambda d, t: None, str(out))["ok"] == 0
+    assert app.db.execute("SELECT count(*) FROM tracks").fetchone()[0] == 2     # 自己输出的不会当成新歌再登记
+
+    app.switch()                                        # 新的一批：一首完全相同，一首低码率，一首更好，一首新歌
+    shutil.copy(tmp_path / "a/红豆.mp3", tmp_path / "红豆.mp3")
+    noise(tmp_path / "b/红豆.mp3", 64, "红豆", 0.9)
+    noise(tmp_path / "b/闷.mp3", 256, "闷", 1.7)
+    noise(tmp_path / "b/暗涌.mp3", 128, "暗涌", 3.1)
+    shutil.move(tmp_path / "红豆.mp3", tmp_path / "b/红豆 拷贝.mp3")
+    before = snapshot(out)
+    r = batch(app, tmp_path / "b")
+    assert (r["ok"], r["failed"]) == (2, 0) and r["known"] >= 1
+    assert all(snapshot(out)[k] == v for k, v in before.items() if k.endswith(".mp3"))     # 已有的文件一个字节都没动
+    assert len(app.summary()["runs"]) == 1              # 登记的旧歌不出现在可撤销的记录里
+    with pytest.raises(ValueError):
+        undo(app.db, app.lock, "", trashed.append)
+
+    drop = changes(app.db, app.lock)
+    assert [os.path.basename(d["dst"]) for d in drop["drop"]] == ["闷.mp3"] and not drop["update"]
+
+    def trash(p):
+        trashed.append(p)
+        os.unlink(p)
+    assert apply_changes(app.db, app.lock, out, trash=trash)["dropped"] == 1
+    assert sorted(p.name for p in out.rglob("*.mp3")) == ["暗涌.mp3", "红豆.mp3", "闷.mp3"]
+    assert TinyTag.get(next(out.rglob("闷.mp3"))).bitrate > 200
+    assert app.export(lambda d, t: None, str(out))["ok"] == 0
+    assert changes(app.db, app.lock) == {"update": [], "drop": []}
+    app.db.close()
