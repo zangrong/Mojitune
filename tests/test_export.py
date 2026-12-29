@@ -85,7 +85,7 @@ def test_out_folder_must_be_separate(tmp_path):
 
 def test_names_and_bitrate():
     assert safe("AC/DC: Live?") == "AC_DC_ Live_"
-    assert len(safe("很" * 300)) == 80
+    assert len(safe("很" * 300, 80)) == 80
     assert pick_bitrate(64, 44100) == 80 and pick_bitrate(16, 22050) == 24 and pick_bitrate(192, 44100) == 224
 
 
