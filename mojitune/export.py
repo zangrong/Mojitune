@@ -246,6 +246,17 @@ def waiting(db, lock):
     return todo, rows
 
 
+def artists_in(out):
+    """输出文件夹里已有的歌手名。只读标签。"""
+    def artist(p):
+        try:
+            return TinyTag.get(p, duration=False).artist
+        except Exception:                       # 坏文件不影响扫描
+            return None
+    files = [os.path.join(d, f) for d, _, fs in os.walk(Path(out).expanduser()) for f in fs if Path(f).suffix.lower() in AUDIO and not f.startswith(".")]
+    return {a.strip() for a in map(artist, files) if a and a.strip()}
+
+
 def adopt(db, lock, out, progress=lambda d, t: None):
     """把输出文件夹里已有、但这份记录不认识的歌登记成“已输出”，之后才能和新歌比对重复。只读，不改文件。返回新登记的首数。"""
     out = str(Path(out).expanduser().resolve())

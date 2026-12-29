@@ -22,7 +22,7 @@ _generic = re.compile(
     r"台湾|香港|内地|大陆|日韩|日本|韩国|欧美|英语|国语|粤语|纯音乐|国产|风$|"
     r"\b(ost|cd|disc|vol|mp3|music|songs?|album|best|soundtrack|collection|japan|korea|jpop|kpop|cartoon|guitar?|old|new|various|master|mix)\b",
     re.I)
-_track = re.compile(r"^\s*(?:[\[(（【]\s*(\d{1,3})\s*[\])）】]|(\d{1,3})(?=\s*[.\-_、．)）])|(\d{2,3})(?=\s)|"
+_track = re.compile(r"^\s*(?:(\d{4})(?=\s*\.{2,})|[\[(（【]\s*(\d{1,3})\s*[\])）】]|(\d{1,3})(?=\s*[.\-_、．)）])|(\d{2,3})(?=\s)|"
                     r"(\d{1,2})(?=[\u3041-\u9fff《])(?![年月日点朵个度]))[\s.\-_、．)）]*")
 
 
@@ -86,17 +86,19 @@ def is_code(name):
 
 
 class Known:
-    """这批歌的标签里已经出现过的歌手，用来认目录名和文件名。不写死任何名单。"""
+    """这批歌的标签里，以及输出文件夹里（library）已经出现过的歌手，用来认目录名和文件名。不写死任何名单。"""
 
-    def __init__(self, artists):
+    def __init__(self, artists, library=()):
         count, names = Counter(), {}
-        for a in artists:
+        library = [x for a in library for x in {a, *re.split(r"\s*[&、,，/;；]\s*", a)}]
+        sure = {fold(a) for a in library}           # 用户确认过才输出的，一首也算
+        for a in (*artists, *library):
             f = fold(a)
             if len(f) >= 2 and not is_placeholder(a) and not _generic.search(a) and not _url.search(a):
                 count[f] += 1
                 names.setdefault(f, Counter())[_t2s.convert(a.strip())] += 1
         self.count = count
-        self.names = {f: n.most_common(1)[0][0] for f, n in names.items() if count[f] >= 2}
+        self.names = {f: n.most_common(1)[0][0] for f, n in names.items() if count[f] >= 2 or f in sure}
 
     def get(self, s):
         return self.names.get(fold(s))
@@ -127,7 +129,7 @@ def parse_name(stem, parts, known, ad_names=()):
         s = s.replace(".-.", " - ").replace(".", " ")
     s = clean(_quality.sub(" ", s), ad_names)[0]
     s, n = strip_track(s)
-    if n:
+    if n and n < 200:                      # 更大的是大合集里的编号，不是专辑序号
         out["track"] = (str(n), "文件名开头的序号", "mid")
     if is_code(s):
         return out

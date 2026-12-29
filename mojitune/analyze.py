@@ -4,7 +4,7 @@ import re
 from collections import Counter, defaultdict
 from pathlib import Path
 
-from . import classical, tracklist
+from . import classical, pairs, tracklist
 from .infer import Known, clean, fold, folder_artist, is_code, is_placeholder, learn_ad_names, parse_name, suspect, tidy_album, tidy_title
 from .mojibake import LABELS, is_junk, repair, undo_double
 
@@ -48,8 +48,19 @@ def fix_tags(tags, path, common):
     return out, repaired
 
 
-def propose(path, fixed, known, ad_names, listed=None, group=None):
+def propose(path, fixed, known, ad_names, listed=None, group=None, ads=()):
     parts = Path(path).parts[:-1]
+    if group:
+        text = {k: clean(v[0], ad_names)[0] for k, v in fixed.items() if k in TEXT}
+        a, b, t = (fold(x) for x in (text.get("artist"), group.get("artist", ("",))[0], group.get("title", ("",))[0]))
+        if a and a == t and b:                      # 标签里的歌手是文件名的另一边：听标签的
+            group, a, b = {**group, "artist": group["title"], "title": group["artist"]}, a, t
+        bad = pairs.bad_tags(text, {k: v[0] for k, v in group.items()}, ads)
+        if a and a == b:
+            group = {k: (v, why + "，和标签一致", "high") if k in ("title", "artist") else (v, why, lv) for k, (v, why, lv) in group.items()}
+        if "artist" in group:
+            bad |= set(suspect(text.get("title"), text.get("artist"))) & set(group)
+        fixed = {k: v for k, v in fixed.items() if k not in bad}
     fields = {}
     for k, (v, why, level) in fixed.items():
         if k in TEXT:
@@ -99,6 +110,11 @@ def propose(path, fixed, known, ad_names, listed=None, group=None):
         a, b = fold(fields["artist"][0]), fold(fa[0])
         if a and b and a not in b and b not in a:
             fields["artist"] = (fields["artist"][0], fields["artist"][1] + f"；但目录写的是“{fa[0]}”", "mid")
+    if group and all(k in fields and k in group for k in ("title", "artist")):
+        pair = [(fold(fields[k][0]), fold(group[k][0])) for k in ("title", "artist")]
+        if not any(a in b or b in a for a, b in pair):      # 歌名、歌手都对不上，不知道该信谁
+            for k in ("title", "artist"):
+                fields[k] = (fields[k][0], fields[k][1] + f"；但文件名写的是“{group[k][0]}”", "mid")
     if "title" in fields and "artist" in fields:
         level = min((fields[k][2] for k in ("title", "artist")), key=RANK.get)
     else:
@@ -175,16 +191,26 @@ def unify_case(db, statuses=("pending",)):
     return changed
 
 
-def analyze(db):
+def analyze(db, library=()):
+    """library: 输出文件夹里已有的歌手名，拿来认这一批的文件名。"""
     rows = db.execute("SELECT * FROM tracks ORDER BY path").fetchall()
     common = frozenset(c for r in rows for c in r["path"] if ord(c) >= 0x3400)
     fixed = {r["id"]: fix_tags(json.loads(r["tags"]), r["path"], common) for r in rows}
     ad_names = learn_ad_names(f[k][0] for f, _ in fixed.values() for k in TEXT if k in f)
-    known = Known(clean(f["artist"][0], ad_names)[0] for f, _ in fixed.values() if "artist" in f)
+    known = Known((clean(f["artist"][0], ad_names)[0] for f, _ in fixed.values() if "artist" in f), library)
     lists = {root: tracklist.find(root, tracklist.JUNK) for root in {r["root"] for r in rows} if Path(root).is_dir()}
     groups = {}
     for root in {r["root"] for r in rows}:
-        groups |= classical.read([(r["id"], r["path"], fixed[r["id"]][0].get("artist", (None,))[0]) for r in rows if r["root"] == root])
+        here = [r for r in rows if r["root"] == root]
+        by_folder = {d: folder_artist(d.parts, known) for d in {Path(r["path"]).parent for r in here}}
+        alone = [(r["id"], r["path"]) for r in here if (by_folder[Path(r["path"]).parent] or ("", "", ""))[2] != "high"]      # 目录已经是歌手的不用拆
+        groups |= pairs.read(alone, known, ad_names)
+        groups |= classical.read([(r["id"], r["path"], fixed[r["id"]][0].get("artist", (None,))[0]) for r in here])
+    shared = defaultdict(set)                       # 同一个歌名标签用在好几首不同的歌上，是广告
+    for i, g in groups.items():
+        if "title" in g and "title" in fixed[i][0]:
+            shared[clean(fixed[i][0]["title"][0], ad_names)[0]].add(fold(g["title"][0]))
+    ads = {t for t, names in shared.items() if len(names) >= 5}
     proposals, stats = {}, defaultdict(int)
     for r in rows:
         if r["edited"] or r["status"] != "pending" and r["proposal"]:      # 改过、联网补过、已通过的不覆盖
@@ -192,7 +218,7 @@ def analyze(db):
             continue
         f, repaired = fixed[r["id"]]
         p, level, inferred = propose(r["path"], f, known, ad_names,
-                                            tracklist.lookup(lists.get(r["root"], {}), Path(r["root"]) / r["path"]), groups.get(r["id"]))
+                                            tracklist.lookup(lists.get(r["root"], {}), Path(r["root"]) / r["path"]), groups.get(r["id"]), ads)
         if doubt(p) and "title" in p and "artist" in p:
             level = "low"
         proposals[r["id"]] = p

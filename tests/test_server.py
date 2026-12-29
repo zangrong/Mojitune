@@ -1,6 +1,7 @@
 import json
 import sqlite3
 import threading
+import time
 import urllib.error
 import urllib.request
 
@@ -196,3 +197,20 @@ def test_new_batch_archives_and_switches_back(tmp_path):
     assert songs() == ["新.mp3"] and [b["count"] for b in app.batches()] == [1]
     app.db.close()
     assert server.App(tmp_path / "t.db").db.execute("SELECT path FROM tracks").fetchone()[0] == "新.mp3"
+
+
+def test_scan_learns_artists_from_out_folder(tmp_path, monkeypatch):
+    app = server.App(tmp_path / "t.db")
+    (tmp_path / "out").mkdir(), (tmp_path / "new").mkdir()
+    (tmp_path / "new/平安 洋葱.mp3").write_bytes(b"x" * 2000)
+    monkeypatch.setattr(server.ex, "artists_in", lambda out: {"平安"} if str(out) == str(tmp_path / "out") else set())
+    app.db.execute("INSERT INTO settings VALUES('out',?)", (str(tmp_path / "out"),))
+    app.db.execute("INSERT INTO tracks(root,path) VALUES('/x','旧.mp3')")
+    app.switch()
+    app.db.execute("DELETE FROM settings WHERE key='out'")      # 0.1.3 及以前，新的一批会清掉它，这时看存档
+    app.db.commit()
+    app.post("/api/scan", {"folder": str(tmp_path / "new")})
+    while app.job["running"]:
+        time.sleep(0.05)
+    p = json.loads(app.db.execute("SELECT proposal FROM tracks").fetchone()[0])
+    assert (p["title"]["value"], p["artist"]["value"], p["artist"]["level"]) == ("洋葱", "平安", "high")

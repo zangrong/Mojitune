@@ -23,7 +23,7 @@ aside{padding:20px 12px 20px 24px;position:sticky;top:57px;align-self:start}
 .hint{color:var(--soft);font-size:13px}p.hint{margin:10px 2px}
 table{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--line);table-layout:fixed}
 th{text-align:left;font-weight:500;color:var(--soft);font-size:12px;padding:7px 10px;border-bottom:1px solid var(--line)}
-th:nth-child(1){width:76px}th:nth-child(2){width:29%}th:nth-child(3){width:25%}th:nth-child(5){width:70px}th:nth-child(6){width:178px}
+th:nth-child(1){width:76px}th:nth-child(2){width:25%}th:nth-child(3){width:20%}th:nth-child(5){width:70px}th:nth-child(6){width:220px}
 td{padding:9px 10px;border-bottom:1px solid var(--line);vertical-align:top;overflow-wrap:anywhere}
 tr.cur td{background:var(--sel)}tr.group td{border-top:2px solid var(--soft)}
 .path{color:var(--soft);font-size:12px}.old{color:var(--garble)}.old em{font-style:normal;opacity:.75}

@@ -338,6 +338,17 @@ class App:
             self.db.commit()
         return c.rowcount
 
+    def library(self):
+        """上次用的输出文件夹；这一批还没选过，就看最近的存档。不在了返回 None。"""
+        out = store.setting(self.db, "out")
+        for p in sorted(self.archive.glob("*.db"), reverse=True) if not out else ():
+            old = store.connect(p)
+            out = store.setting(old, "out")
+            old.close()
+            if out:
+                break
+        return out if out and Path(out).expanduser().is_dir() else None
+
     # ---------- 合并重复 ----------
     def merge(self, progress):
         out, root = store.setting(self.db, "out"), store.setting(self.db, "root")
@@ -380,7 +391,7 @@ class App:
         if path == "/api/scan":
             def job(progress):
                 r = scan(self.db, b["folder"], progress)
-                return {**r, **analyze(self.db)}
+                return {**r, **analyze(self.db, ex.artists_in(out) if (out := self.library()) else ())}
             return self.start("扫描", job)
         if path == "/api/batch":
             return self.switch(b.get("name"))
