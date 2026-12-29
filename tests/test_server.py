@@ -31,6 +31,7 @@ def site(tmp_path):
             return e.code, json.load(e)
     yield call
     s.shutdown()
+    s.server_close()
 
 
 def test_batch_only_takes_high(site):
@@ -103,6 +104,7 @@ def test_non_mp3_can_be_heard_whole_and_seeked(tmp_path):
         assert r.status == 206 and len(r.read()) == 100
         assert int(r.headers["Content-Range"].split("/")[1]) > 1_590_000      # 100 秒整首，不是前 90 秒
     s.shutdown()
+    s.server_close()
 
 
 def test_bulk_status_and_edit(site):
@@ -134,3 +136,9 @@ def test_key_is_checked_before_saving(tmp_path, monkeypatch):
         assert saved() == "good"
     app.post("/api/settings", {"clear": True})
     assert not saved()
+
+
+def test_here_needs_confirm_and_quit_stops(site):
+    assert site("/api/here", {})[0] == 400
+    assert site("/api/unpack", {"folder": "/x", "out": " "})[0] == 400
+    assert site("/api/quit", {})[0] == 200

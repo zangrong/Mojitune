@@ -29,11 +29,12 @@ async function summary() {
   $("#n-ok").textContent=ok; $("#n-all").textContent=all; $(".meter i").style.width=(all?ok/all*100:0)+"%";
   $("#filters").innerHTML = FILTERS.map(([k,n]) => `<button data-f="${k}" class="${k===S.filter?"on":""}">${n}<span>${s.counts[k]}</span></button>`).join("");
   $("#o-n").textContent=s.waiting?`还有 ${s.waiting} 首没输出`:ok?"通过的歌都输出了":"还没有通过的歌"; $("#o-go").textContent=s.waiting?`输出 ${s.waiting} 首`:"没有要输出的"; $("#o-go").disabled=!s.waiting; if(!$("#o-dir").value) $("#o-dir").value=s.out||""; if(!$("#s-dir").value) $("#s-dir").value=s.root||"";
-  $("#k-ok").textContent = s.has_key ? "已保存" : "还没有填"; $("#k-no").hidden = !s.has_key;
+  $("#k-ok").textContent = s.own_key ? "已保存" : s.has_key ? "用程序自带的" : "还没有填"; $("#k-no").hidden = !s.own_key; $("#k-own").textContent = s.has_key && !s.own_key ? "程序已自带 key，可以直接用。想用自己的：" : "需要一个 key：";
+  $("#h-n").textContent = s.waiting_here ? `会处理 ${s.waiting_here} 首已通过的歌` : "没有要处理的歌"; $("#h-dir").textContent = s.root||"还没有扫描"; $("#h-go").textContent = s.waiting_here ? `处理 ${s.waiting_here} 首` : "没有要处理的"; $("#h-go").disabled = !s.waiting_here || !$("#h-ok").checked;
   $("#tools").innerHTML = `ffmpeg（转换 wma）：${s.tools.ffmpeg?"可用":"没找到"}<br>fpcalc（计算声音指纹）：${s.tools.fpcalc?"可用":"没找到"}`;
   const o = Object.entries(s.others).sort((a,b)=>b[1]-a[1]).map(([e,n])=>`${esc(e)} ${n}`).join("、");
   $("#s-info").innerHTML = all ? `<p style="margin:14px 0 0">现有 ${all} 首，共 ${gb(s.size)}。${o?`其他文件只列出、不处理：${o}。`:""}</p>` : "";
-  $("#runs").innerHTML = s.runs.length ? `<table>${s.runs.map(r=>`<tr><td>${esc(r.run)}</td><td>成功 ${r.ok}${r.failed?`，<a href="#" data-failed="${esc(r.run)}">失败 ${r.failed}</a>`:""}${r.undone?`，已撤销 ${r.undone}`:""}</td><td style="text-align:right">${r.ok>r.undone?`<button data-undo="${esc(r.run)}" data-n="${r.ok-r.undone}">撤销</button>`:""}</td></tr>`).join("")}</table>` : `<p>还没有输出过。</p>`;
+  $("#runs").innerHTML = s.runs.length ? `<table>${s.runs.map(r=>`<tr><td>${esc(r.run)}</td><td>${r.here?"原文件夹 · ":""}成功 ${r.ok}${r.failed?`，<a href="#" data-failed="${esc(r.run)}">失败 ${r.failed}</a>`:""}${r.undone?`，已撤销 ${r.undone}`:""}</td><td style="text-align:right">${r.ok>r.undone?`<button data-undo="${esc(r.run)}" data-n="${r.ok-r.undone}" ${r.here?"data-here=1":""}>撤销</button>`:""}</td></tr>`).join("")}</table>` : `<p>还没有输出过。</p>`;
 }
 async function load() {
   const d = await api("tracks?"+new URLSearchParams({...query(), offset:S.offset, limit:S.limit}));
@@ -155,8 +156,14 @@ $("#s-go").onclick=async()=>{await api("scan",{folder:$("#s-dir").value});poll()
 $("#k-go").onclick=async()=>{ const b=$("#k-go"); b.disabled=true; try{await api("settings",{acoustid_key:$("#k").value});$("#k").value="";summary();toast("验证通过，已保存在本机")}finally{b.disabled=false} };
 $("#k-no").onclick=async()=>{ if(await ask("清除已保存的 key？","清除后不能再靠声音认歌，要用时得重新粘贴。已经整理好的歌不受影响。","清除")){await api("settings",{clear:true});summary();toast("已清除")} };
 $("#o-go").onclick=async()=>{ if(!$("#o-dir").value.trim())return toast("先填输出文件夹"); await api("export",{folder:$("#o-dir").value.trim()});poll()};
+$("#h-ok").onchange=()=>{$("#h-go").disabled=!S.sum.waiting_here||!$("#h-ok").checked};
+$$("[name=mode]").forEach(x=>x.onchange=()=>{const h=$("[name=mode]:checked").value==="here"; $("#m-new").hidden=h; $("#m-here").hidden=!h});
+$("#h-go").onclick=async()=>{ if(await ask(`直接改动 ${S.sum.waiting_here} 首原文件？`,`文件夹：${S.sum.root}\n\nmp3 换标签；其他格式转成 mp3，原文件移到废纸篓。`,"开始处理")){await api("here",{confirm:true});$("#h-ok").checked=false;poll()} };
+$$(".pick-dir").forEach(b=>b.onclick=async()=>{ b.disabled=true; try{const r=await api("pick",{}); if(r.folder)$("#"+b.dataset.for).value=r.folder}finally{b.disabled=false} });
+$("#z-go").onclick=async()=>{ if(!$("#s-dir").value.trim())return toast("先在上面选音乐文件夹"); await api("unpack",{folder:$("#s-dir").value.trim(),out:$("#z-dir").value.trim()});poll() };
+$("#quit").onclick=async()=>{ if(await ask("退出曲有名？","后台服务会停止，已保存的结果不受影响。下次重新打开程序就行。","退出")){A.pause();await api("quit",{});document.body.innerHTML='<p class="empty">已退出，可以关掉这个页面。</p>'} };
 $("#runs").onclick=async e=>{ const u=e.target.dataset.undo,f=e.target.dataset.failed;
-  if(u&&await ask("撤销这次输出？",`把输出的 ${e.target.dataset.n} 个新文件移到废纸篓。原文件不受影响；输出后你又改过的文件会保留。`,"撤销")){await api("undo",{run:u});poll()}
+  if(u&&await ask(...e.target.dataset.here?["撤销这次处理？","把 mp3 原来的标签装回去。处理后你又改过的不动；转换过的歌，原文件在废纸篓里，要自己放回。","撤销"]:["撤销这次输出？",`把输出的 ${e.target.dataset.n} 个新文件移到废纸篓。原文件不受影响；输出后你又改过的文件会保留。`,"撤销"])){await api("undo",{run:u});poll()}
   if(f){e.preventDefault();const l=await api("failed?run="+f);ask("没有输出的歌",l.map(x=>x.src.split("/").pop()+"："+x.note).join("\n"),"知道了")}};
 const tail = p => p.split("/").slice(-3).join("/");
 async function changes() {
@@ -175,7 +182,7 @@ let polling; async function poll() {
   if(polling)return; polling=true;
   for(let first=true;;first=false){ const j=await api("job"), el=$("#job");
     if(!j.running){el.hidden=true; polling=false; if(first&&!j.result&&!j.error)return;
-      if(j.error)toast(`${j.name}没有完成：${j.error}`); else if(j.result){const r=j.result;toast({扫描:`扫描完成，${r.audio} 首`,联网识别:`联网核实完成：补全或核实 ${r.improved} 首，没查到 ${r.not_found} 首${r.failed?`，网络失败 ${r.failed} 首`:""}`,合并重复:`合并了 ${r.merged} 首${r.conflicts?`，${r.conflicts} 组歌名矛盾没有合并`:""}`,更新已输出:`改了 ${r.updated} 首，去掉重复 ${r.dropped} 首${r.kept?.length?`，${r.kept.length} 首没有动`:""}`,输出:`输出成功 ${r.ok} 首${r.failed?`，失败 ${r.failed} 首`:""}`,撤销:`移走了 ${r.moved} 个文件${r.kept?.length?`，${r.kept.length} 个改过的保留`:""}`}[j.name])}
+      if(j.error)toast(`${j.name}没有完成：${j.error}`); else if(j.result){const r=j.result;toast({扫描:`扫描完成，${r.audio} 首`,联网识别:`联网核实完成：补全或核实 ${r.improved} 首，没查到 ${r.not_found} 首${r.failed?`，网络失败 ${r.failed} 首`:""}`,合并重复:`合并了 ${r.merged} 首${r.conflicts?`，${r.conflicts} 组歌名矛盾没有合并`:""}`,更新已输出:`改了 ${r.updated} 首，去掉重复 ${r.dropped} 首${r.kept?.length?`，${r.kept.length} 首没有动`:""}`,处理:`处理成功 ${r.ok} 首${r.failed?`，失败 ${r.failed} 首`:""}`,解压:`${r.zips} 个 zip，解出 ${r.audio} 首${r.audio?"。接着点“开始扫描”":""}`,输出:`输出成功 ${r.ok} 首${r.failed?`，失败 ${r.failed} 首`:""}`,撤销:`${r.restored?`还原了 ${r.restored} 首的标签`:`移走了 ${r.moved} 个文件`}${r.kept?.length?`，${r.kept.length} 个没有动`:""}`}[j.name]); if(j.name==="解压"){if(r.audio)$("#s-dir").value=r.out;if(r.notes.length)ask("解压结果",r.notes.join("\n")+(r.audio?"\n\n接着点“开始扫描”，扫描解压出来的文件夹。":""),"知道了")}}
       S.offset=0; await Promise.all([load(),summary()]); if(!$("#out").hidden)wma(); return}
     el.hidden=false; el.querySelector("span").textContent=`${j.name} ${j.done}/${j.total}`; const p=el.querySelector("progress"); p.max=j.total||1; p.value=j.done; $("#stop").hidden=j.name==="扫描"||j.name==="撤销"||j.name==="合并重复";
     await new Promise(r=>setTimeout(r,700)) }

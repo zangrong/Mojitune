@@ -1,69 +1,81 @@
-"""解压压缩包到单独的文件夹，整轨文件按 CUE 切成单曲。原压缩包不改动，不解出可执行文件。"""
-import json
+"""解压 zip 到单独的文件夹，整轨文件按 CUE 切成单曲。原压缩包不改动，只解出歌、封面、曲目单等。"""
 import os
 import re
 import shutil
 import subprocess
 import tempfile
+import zipfile
+import zlib
 from pathlib import Path
 
 from .mojibake import ENCODINGS, PRIOR, _score
 from .scan import AUDIO
 
-ARCHIVES = {".rar", ".zip", ".7z"}
+ARCHIVES = {".zip"}
 KEEP = AUDIO | {".cue", ".jpg", ".jpeg", ".png", ".txt", ".mid"}
 
 
 def _run(*args):
     if not shutil.which(args[0]):
-        raise RuntimeError(f"没有找到 {args[0]}，请先运行 brew install unar ffmpeg")
+        raise RuntimeError(f"没有找到 {args[0]}")
     return subprocess.run(args, capture_output=True)
 
 
-def listing(archive):
-    r = _run("lsar", "-j", str(archive))
-    try:
-        d = json.loads(r.stdout)
-    except ValueError:
-        raise RuntimeError("压缩包打不开") from None
-    items = [x for x in d.get("lsarContents", []) if not x.get("XADIsDirectory")]
-    if any(x.get("XADIsEncrypted") for x in items):
+def listing(z):
+    """[(条目, 干净的相对路径)]。没标明编码的文件名按 GBK、Big5 等猜；去掉 ..、盘符等跳出文件夹的部分。"""
+    items = [x for x in z.infolist() if not x.is_dir()]
+    if any(x.flag_bits & 1 for x in items):
         raise RuntimeError("压缩包有密码")
-    return [(x["XADFileName"], x.get("XADFileSize", 0)) for x in items]
+    raw = [x for x in items if not x.flag_bits & 0x800]
+    names = decode_text("\n".join(x.orig_filename for x in raw).encode("cp437"), z.filename).split("\n")
+    names = dict(zip(map(id, raw), names))
+    out = []
+    for x in items:
+        parts = [re.sub(r'[:*?"<>|\x00-\x1f]', "_", s).strip(" .") for s in re.split(r"[/\\]", names.get(id(x), x.orig_filename))]
+        parts = [s for s in parts if s]
+        if parts and not parts[-1].startswith("._") and parts[0] != "__MACOSX":
+            out.append((x, "/".join(parts)))
+    return out
 
 
-def unpack(root, out):
+def unpack(root, out, progress=lambda d, t: None, stopped=lambda: False):
     """返回每个压缩包的结果。已经解过的跳过。"""
     root, out = Path(root).expanduser().resolve(), Path(out).expanduser().resolve()
     if out == root or root in out.parents or out in root.parents:
         raise ValueError("解压文件夹不能和原音乐文件夹互相包含")
     out.mkdir(parents=True, exist_ok=True)
     report = []
-    for a in sorted(p for p in root.rglob("*") if p.suffix.lower() in ARCHIVES and p.is_file()):
+    found = sorted(p for p in root.rglob("*") if p.suffix.lower() in ARCHIVES and p.is_file() and not p.name.startswith("._"))
+    for i, a in enumerate(found):
+        if stopped():
+            break
+        progress(i, len(found))
         rel = a.relative_to(root)
         dst = out / rel.with_suffix("")
-        row = {"archive": str(rel), "audio": 0, "note": ""}
+        row = {"archive": rel.as_posix(), "audio": 0, "note": ""}
         report.append(row)
         if dst.exists():
             row["note"] = "已经解压过"
             continue
         tmp = None
         try:
-            items = listing(a)
-            if not any(Path(n).suffix.lower() in AUDIO for n, _ in items):
-                row["note"] = "里面没有音频，跳过"
-                continue
-            size = sum(s for _, s in items)
-            if shutil.disk_usage(out).free < size * 2 + (2 << 30):
-                raise RuntimeError("磁盘空间不够")
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            tmp = Path(tempfile.mkdtemp(prefix=".解压中-", dir=dst.parent))
-            r = _run("unar", "-quiet", "-no-directory", "-force-overwrite", "-output-directory", str(tmp), str(a))
-            if r.returncode:
-                raise RuntimeError("解压出错：" + (r.stderr or r.stdout).decode(errors="replace").strip()[-200:])
-            for p in tmp.rglob("*"):
-                if p.is_symlink() or p.is_file() and p.suffix.lower() not in KEEP:
-                    p.unlink()
+            with zipfile.ZipFile(a) as z:
+                items = [(x, n) for x, n in listing(z) if Path(n).suffix.lower() in KEEP]
+                if not any(Path(n).suffix.lower() in AUDIO for _, n in items):
+                    row["note"] = "里面没有音频，跳过"
+                    continue
+                if shutil.disk_usage(out).free < sum(x.file_size for x, _ in items) * 2 + (2 << 30):
+                    raise RuntimeError("磁盘空间不够")
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                tmp = Path(tempfile.mkdtemp(prefix=".unpacking-", dir=dst.parent))
+                for x, n in items:
+                    p, k = tmp / n, 2
+                    p.parent.mkdir(parents=True, exist_ok=True)
+                    while p.exists():
+                        p = (tmp / n).with_name(f"{Path(n).stem} ({k}){Path(n).suffix}")
+                        k += 1
+                    with z.open(x) as f, open(p, "wb") as g:
+                        shutil.copyfileobj(f, g, 1 << 20)
             for cue in [p for p in tmp.rglob("*") if p.suffix.lower() == ".cue"]:
                 n = split_cue(cue)
                 if n:
@@ -72,7 +84,7 @@ def unpack(root, out):
             os.chmod(tmp, 0o755)
             os.rename(tmp, dst)
             tmp = None
-        except (RuntimeError, OSError) as e:
+        except (RuntimeError, OSError, zipfile.BadZipFile, NotImplementedError, zlib.error) as e:
             row["note"] = f"失败：{e}"
         finally:
             if tmp:

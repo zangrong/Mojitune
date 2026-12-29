@@ -9,7 +9,7 @@ from tinytag import TinyTag
 
 from mojitune import db as store
 from mojitune.analyze import analyze
-from mojitune.export import check_out, converted_originals, export, pick_bitrate, safe, trash_originals, undo, waiting
+from mojitune.export import apply_changes, changes, check_out, converted_originals, export, pick_bitrate, process_here, safe, trash_originals, undo, waiting, waiting_here
 from mojitune.scan import hashes, scan
 
 ff = shutil.which("ffmpeg")
@@ -162,3 +162,50 @@ def test_delete_only_unwanted_and_with_copies(lib):
     assert delete_songs(db, lock, [a], trash=os.unlink) == {"moved": 2}
     assert [r[0] for r in db.execute("SELECT id FROM tracks")] == [w]
     assert [p.name for p in (tmp / "src/王菲").iterdir()] == ["b.wma"]
+
+
+def test_here_rewrites_in_place_and_undo_restores(lib):
+    db, lock, tmp = lib
+    d, bin_ = tmp / "src/王菲", tmp / "bin"
+    bin_.mkdir()
+    before = snapshot(d)
+    audio = hashes(str(d / "01.a.mp3"))[1]
+    r = process_here(db, lock, trash=lambda p: shutil.move(p, bin_))
+    assert (r["ok"], r["failed"]) == (3, 0)                        # 相同的拷贝也各自写标签，不删
+    assert sorted(p.name for p in d.iterdir()) == ["01.a.mp3", "b.mp3", "copy.mp3"]
+    assert [p.name for p in bin_.iterdir()] == ["b.wma"]
+    assert hashes(str(d / "01.a.mp3"))[1] == audio
+    assert TinyTag.get(d / "b.mp3").title == "闷"
+    assert waiting_here(db, lock) == [] and waiting(db, lock)[0] == []
+    assert scan(db, tmp / "src")["new"] == 0                       # 重新扫描不会当成新歌
+    assert not converted_originals(db, lock)
+
+    i = db.execute("SELECT id FROM tracks WHERE path LIKE '%a.mp3'").fetchone()[0]
+    p = json.loads(db.execute("SELECT proposal FROM tracks WHERE id=?", (i,)).fetchone()[0])
+    p["title"]["value"] = "红豆二"
+    db.execute("UPDATE tracks SET proposal=?,status='approved' WHERE id=?", (json.dumps(p), i))
+    db.commit()
+    todo = changes(db, lock)
+    assert ([x["id"] for x in todo["update"]], todo["drop"]) == ([i], [])
+    assert apply_changes(db, lock, None, trash=os.unlink)["updated"] == 1
+    assert TinyTag.get(d / "01.a.mp3").title == "红豆二"
+
+    (d / "copy.mp3").open("ab").write(b"x")                        # 后来又改过的，撤销时不动
+    u = undo(db, lock, r["run"], trash=os.unlink)
+    assert (u["restored"], u["moved"], len(u["kept"])) == (1, 0, 2)
+    assert snapshot(d)[str(d / "01.a.mp3")] == before[str(d / "01.a.mp3")]      # 改过两次也回到最初，逐字节相同
+
+
+def test_here_failures_leave_originals(lib):
+    db, lock, tmp = lib
+    d = tmp / "src/王菲"
+    (d / "copy.mp3").open("ab").write(b"x")                        # 扫描后变过
+    before = snapshot(d)
+
+    def broken(p):
+        raise OSError("没有回收站")
+    r = process_here(db, lock, trash=broken)
+    assert (r["ok"], r["failed"]) == (1, 2)
+    now = snapshot(d)
+    assert set(now) == set(before)                                 # wma 还在，没留下半成品
+    assert all(now[k] == before[k] for k in before if not k.endswith("01.a.mp3"))

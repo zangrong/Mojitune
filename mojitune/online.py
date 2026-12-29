@@ -1,6 +1,6 @@
 """第 4 步 识别：只发送声音指纹、歌名、歌手，不上传音频。
 
-文字查询走 iTunes 公开曲库和 MusicBrainz；指纹查询走 AcoustID（需要用户自己的 key）。
+文字查询走 iTunes 公开曲库和 MusicBrainz；指纹查询走 AcoustID（用户自己的 key，或发布版自带的）。
 结果都缓存在本地，重复运行不会重复请求。
 """
 import difflib
@@ -135,7 +135,7 @@ def musicbrainz(title, artist):
 def fingerprint(path):
     exe = shutil.which("fpcalc")
     if not exe:
-        raise Offline("没有找到 fpcalc，请先安装 chromaprint")
+        raise Offline("没有找到 fpcalc")
     r = subprocess.run([exe, "-json", path], capture_output=True, timeout=120)
     if r.returncode and not r.stdout:
         raise ValueError(r.stderr.decode(errors="replace")[:200])

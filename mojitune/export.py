@@ -15,6 +15,7 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from send2trash import send2trash
 from tinytag import TinyTag
 
 from .scan import AUDIO, audio_range, hashes
@@ -96,10 +97,12 @@ def seconds(path):
 
 # ---------- 命名 ----------
 
-def safe(s, limit=80):
+def safe(s, limit=60 if os.name == "nt" else 80):      # Windows 整条路径不能超过 260 字
     s = re.sub(r'[/\\:*?"<>|\x00-\x1f]', "_", s).strip(" .")
     while len(s.encode()) > limit * 3 or len(s) > limit:
-        s = s[:-1].rstrip()
+        s = s[:-1].rstrip(" .")
+    if re.fullmatch(r"(con|prn|aux|nul|com\d|lpt\d)(\..*)?", s, re.I):      # Windows 不许用的名字
+        s = "_" + s
     return s or "_"
 
 
@@ -202,6 +205,25 @@ def check_out(root, out):
     return out
 
 
+def to_trash(path):
+    path = os.path.abspath(path)
+    if os.path.exists("/usr/bin/trash"):            # 较新的 macOS 自带，废纸篓里能“放回原处”
+        subprocess.run(["/usr/bin/trash", path], check=True, capture_output=True)
+        return
+    if os.name == "nt":
+        import ctypes
+        if ctypes.windll.kernel32.GetDriveTypeW(os.path.splitdrive(path)[0] + "\\") != 3:
+            raise ValueError("这个文件在 U 盘或网络盘上，没有回收站，为免直接删掉，没有移动")
+    send2trash(path)
+
+
+def waiting_here(db, lock):
+    """直接在原文件夹处理时要动的歌：只限当前音乐文件夹里已通过的。相同的拷贝各自写标签，不删。"""
+    with lock:
+        return db.execute("""SELECT * FROM tracks WHERE status='approved' AND root=(SELECT value FROM settings WHERE key='root')
+                             AND id NOT IN(SELECT track_id FROM exports WHERE ok=1 AND undone=0) ORDER BY path""").fetchall()
+
+
 def waiting(db, lock):
     """已通过的歌里还要输出的，以及已通过的全部。完全相同的只输出一份。"""
     with lock:
@@ -275,6 +297,111 @@ def export(db, lock, out, progress=lambda d, t: None, stopped=lambda: False):
     return {"run": run, "out": str(out), **count}
 
 
+def _write_here(db, lock, r, tags, cache, export_id, trash):
+    """把一首歌的新标签写进原文件夹。mp3 原地换标签；其他格式在旁边生成 mp3，原文件进废纸篓。返回 (新路径, 是否转换, 说明)。"""
+    src = Path(r["root"]) / r["path"]
+    if src.is_symlink():
+        raise RuntimeError("这是一个快捷方式，没有改动")
+    st = src.stat()
+    if (st.st_size, st.st_mtime) != (r["size"], r["mtime"]):
+        raise RuntimeError("原文件在扫描后变过，请重新扫描")
+    if shutil.disk_usage(src.parent).free < st.st_size * 2 + (100 << 20):
+        raise RuntimeError("磁盘空间不够")
+    new = src.with_name(f".mojitune-new-{r['id']}.mp3")
+    conv, note = export_one(str(src), new, tags, cache)
+    try:
+        whole, audio = hashes(str(new))
+        shutil.copymode(src, new)
+        head = tail = None
+        if not conv:
+            with open(src, "rb") as f:
+                a, b = audio_range(f, st.st_size)
+                f.seek(0)
+                head = f.read(a)
+                f.seek(b)
+                tail = f.read()
+        with lock:          # 先存好原标签再动文件，中途断电也找得回来
+            db.execute("INSERT OR IGNORE INTO backups(export_id,head,tail,sha256,mtime) VALUES(?,?,?,?,?)",
+                       (export_id, head, tail, r["sha256"], r["mtime"]))
+            db.commit()
+        dst = src
+        if conv:
+            dst, n = src.with_suffix(".mp3"), 2
+            while dst.exists():
+                dst = src.with_name(f"{src.stem} ({n}).mp3")
+                n += 1
+        os.replace(new, dst)
+        if conv:
+            try:
+                trash(src)
+            except Exception:
+                dst.unlink()            # 刚生成的 mp3；原文件还在，当作没处理
+                raise
+    finally:
+        if new.exists():
+            new.unlink()
+    st = dst.stat()
+    with lock:              # 库里跟着改，下次扫描才认得这是处理过的
+        db.execute("UPDATE tracks SET path=?,ext='.mp3',size=?,mtime=?,sha256=?,audio_sha256=? WHERE id=?",
+                   (dst.relative_to(r["root"]).as_posix(), st.st_size, st.st_mtime, whole, audio, r["id"]))
+        db.execute("UPDATE exports SET dst=?,after=?,dst_sha256=?,converted=max(coalesce(converted,0),?),ok=1,note=? WHERE id=?",
+                   (str(dst), json.dumps(tags, ensure_ascii=False), whole, conv, note, export_id))
+        db.commit()
+
+
+def process_here(db, lock, progress=lambda d, t: None, stopped=lambda: False, trash=to_trash):
+    """直接在原文件夹处理。要由用户看过风险、确认后才调用。文件名和位置不变，不去重。"""
+    rows, run, cache, count = waiting_here(db, lock), time.strftime("%Y%m%d-%H%M%S"), {}, {"ok": 0, "failed": 0}
+    if not rows:
+        raise ValueError("没有要处理的歌，先在“确认”里通过一些")
+    # shortcut: 一首一首处理，几千首要几分钟；嫌慢再改成多线程
+    for i, r in enumerate(rows, 1):
+        if stopped():
+            break
+        src = str(Path(r["root"]) / r["path"])
+        with lock:
+            n = db.execute("INSERT INTO exports(run,track_id,src,dst,before,ok,converted) VALUES(?,?,?,?,?,0,0)", (run, r["id"], src, src, r["tags"])).lastrowid
+            db.commit()
+        try:
+            _write_here(db, lock, r, values(json.loads(r["proposal"])), cache, n, trash)
+            count["ok"] += 1
+        except Exception as e:
+            with lock:
+                db.execute("UPDATE exports SET note=? WHERE id=?", (str(e)[:300], n))
+                db.commit()
+            count["failed"] += 1
+        progress(i, len(rows))
+    return {"run": run, **count}
+
+
+def _undo_here(db, lock, r, b):
+    """把原来的标签装回去，核对和处理前逐字节相同才替换。返回是否成功。"""
+    p = Path(r["dst"])
+    if b["head"] is None or not p.exists() or hashes(str(p))[0] != r["dst_sha256"]:
+        return False                    # 转换过的原文件在废纸篓里，要用户自己放回；处理后又改过的不动
+    data = p.read_bytes()
+    with open(p, "rb") as f:
+        x, y = audio_range(f, len(data))
+    data = b["head"] + data[x:y] + b["tail"]
+    if hashlib.sha256(data).hexdigest() != b["sha256"]:
+        return False
+    tmp = p.with_name(f".mojitune-old-{r['id']}.mp3")
+    try:
+        tmp.write_bytes(data)
+        shutil.copymode(p, tmp)
+        os.utime(tmp, (b["mtime"], b["mtime"]))
+        os.replace(tmp, p)
+    finally:
+        if tmp.exists():
+            tmp.unlink()
+    st = p.stat()
+    with lock:
+        db.execute("UPDATE tracks SET size=?,mtime=?,sha256=? WHERE id=?", (st.st_size, st.st_mtime, b["sha256"], r["track_id"]))
+        db.execute("UPDATE exports SET undone=1 WHERE id=?", (r["id"],))
+        db.commit()
+    return True
+
+
 def write_log(db, lock, run, out):
     with lock:
         rows = db.execute("SELECT * FROM exports WHERE run=? ORDER BY id", (run,)).fetchall()
@@ -290,16 +417,19 @@ def write_log(db, lock, run, out):
 
 # ---------- 撤销和移到废纸篓 ----------
 
-def to_trash(path):
-    subprocess.run(["/usr/bin/trash", str(path)], check=True, capture_output=True)
-
-
 def undo(db, lock, run, trash=to_trash):
     """把这次输出的文件移到废纸篓。输出后又被改过的不动，列出来。"""
     with lock:
         rows = db.execute("SELECT * FROM exports WHERE run=? AND ok=1 AND undone=0", (run,)).fetchall()
-    moved, kept = 0, []
+        saved = {b["export_id"]: b for b in db.execute("SELECT b.* FROM backups b JOIN exports e ON e.id=b.export_id WHERE e.run=?", (run,))}
+    moved, restored, kept = 0, 0, []
     for r in rows:
+        if r["id"] in saved:
+            if _undo_here(db, lock, r, saved[r["id"]]):
+                restored += 1
+            else:
+                kept.append(r["dst"])
+            continue
         p = Path(r["dst"])
         if p.exists():
             if hashlib.sha256(p.read_bytes()).hexdigest() != r["dst_sha256"]:
@@ -315,7 +445,7 @@ def undo(db, lock, run, trash=to_trash):
         with lock:
             db.execute("UPDATE exports SET undone=1 WHERE id=?", (r["id"],))
             db.commit()
-    return {"moved": moved, "kept": kept}
+    return {"moved": moved, "restored": restored, "kept": kept}
 
 
 def converted_originals(db, lock):
@@ -337,24 +467,22 @@ def trash_originals(db, lock, ids, trash=to_trash):
     return {"moved": len(ids)}
 
 
-
-
 # ---------- 输出之后又改了信息，或者发现重复 ----------
 
 def changes(db, lock):
     """已输出的文件里，哪些需要更新标签、哪些是多余的一份。只列出，不改动。
 
-    多余：merged_into 指向的那首（音质更好或信息更全）也已经输出。
+    多余：merged_into 指向的那首（音质更好或信息更全）也已经输出。直接在原文件夹处理的不算，那是用户的原文件。
     """
     with lock:
-        rows = db.execute("""SELECT e.id eid,e.dst,e.dst_sha256,e.after,t.* FROM exports e JOIN tracks t ON t.id=e.track_id
+        rows = db.execute("""SELECT e.id eid,e.dst,e.dst_sha256,e.after,e.id IN(SELECT export_id FROM backups) here,t.* FROM exports e JOIN tracks t ON t.id=e.track_id
                              WHERE e.ok=1 AND e.undone=0 ORDER BY e.dst""").fetchall()
-    have = {r["id"]: r for r in rows}
+    have = {r["id"]: r for r in rows if not r["here"]}
     update, drop = [], []
     for r in rows:
         new, old = values(json.loads(r["proposal"])), json.loads(r["after"])
         show = lambda v: " · ".join(v.get(k, "") for k in ("title", "artist", "album") if v.get(k))
-        if keep := have.get(r["merged_into"]):
+        if not r["here"] and (keep := have.get(r["merged_into"])):
             drop.append({"id": r["id"], "dst": r["dst"], "keep": keep["dst"], "bitrate": r["bitrate"], "keep_bitrate": keep["bitrate"]})
         elif r["status"] == "approved" and new != old and "title" in new and "artist" in new:
             update.append({"id": r["id"], "dst": r["dst"], "old": show(old), "new": show(new)})
@@ -364,14 +492,14 @@ def changes(db, lock):
 def apply_changes(db, lock, out, progress=lambda d, t: None, stopped=lambda: False, trash=to_trash):
     """要由用户确认后才调用。新文件核对通过后，旧文件才移到废纸篓；输出后被人改过的文件不动。"""
     todo = changes(db, lock)
-    out, run, cache = Path(out).expanduser().resolve(), time.strftime("%Y%m%d-%H%M%S"), {}
+    out, run, cache = out and Path(out).expanduser().resolve(), time.strftime("%Y%m%d-%H%M%S"), {}
     count, kept, total = {"updated": 0, "dropped": 0, "failed": 0}, [], len(todo["update"]) + len(todo["drop"])
     for n, item in enumerate(todo["drop"] + todo["update"], 1):
         if stopped():
             break
         progress(n, total)
         with lock:
-            r = db.execute("SELECT t.*,e.id eid,e.dst,e.dst_sha256 FROM exports e JOIN tracks t ON t.id=e.track_id "
+            r = db.execute("SELECT t.*,e.id eid,e.dst,e.dst_sha256,e.id IN(SELECT export_id FROM backups) here FROM exports e JOIN tracks t ON t.id=e.track_id "
                            "WHERE e.track_id=? AND e.ok=1 AND e.undone=0", (item["id"],)).fetchone()
         old = Path(r["dst"])
         if not old.exists() or hashlib.sha256(old.read_bytes()).hexdigest() != r["dst_sha256"]:
@@ -389,6 +517,14 @@ def apply_changes(db, lock, out, progress=lambda d, t: None, stopped=lambda: Fal
             count["dropped"] += 1
         else:
             tags, src = values(json.loads(r["proposal"])), os.path.join(r["root"], r["path"])
+            if r["here"]:
+                try:
+                    _write_here(db, lock, r, tags, cache, r["eid"], trash)
+                    count["updated"] += 1
+                except Exception as e:
+                    count["failed"] += 1
+                    kept.append(f"{old}：{e}")
+                continue
             if not os.path.exists(src):
                 src = str(old)                      # 原文件已清理，就用输出的那份，音频是核对过的
             dst = out / target(tags)
@@ -417,7 +553,7 @@ def apply_changes(db, lock, out, progress=lambda d, t: None, stopped=lambda: Fal
                 d.rmdir()
             except OSError:
                 break
-    if count["updated"]:
+    if out and db.execute("SELECT 1 FROM exports WHERE run=?", (run,)).fetchone():
         write_log(db, lock, run, out)
     return {**count, "kept": kept}
 

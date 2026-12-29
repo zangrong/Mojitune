@@ -1,12 +1,12 @@
 """本机网页界面。只监听 127.0.0.1。"""
 import json
-import mimetypes
 import re
 import shutil
 import socket
 import subprocess
 import threading
 import traceback
+import urllib.request
 import webbrowser
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -14,14 +14,16 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from . import db as store
-from . import dedupe
+from . import dedupe, desktop
 from . import export as ex
 from . import online
 from .analyze import FIELDS, analyze
 from .infer import _t2s, fold
 from .scan import scan
+from .unpack import unpack
 
 STATIC = Path(__file__).parent / "static"
+TYPES = {".html": "text/html", ".js": "text/javascript", ".css": "text/css"}      # 不查系统，Windows 注册表里可能是错的
 FILTERS = {
     "all": "1", "repaired": "repaired=1", "inferred": "inferred=1", "none": "level='none'",
     "low": "level IN('low','mid')", "exact": "dup_exact IS NOT NULL", "similar": "dup_similar IS NOT NULL",
@@ -34,6 +36,11 @@ class App:
         self.db, self.lock = store.connect(dbfile), threading.RLock()
         self.job, self.stop = {"name": None, "running": False}, False
         self.heard, self.hearing = {}, threading.Lock()
+        self.quit = None
+
+    def key(self):
+        with self.lock:
+            return store.setting(self.db, "acoustid_key") or desktop.bundled_key()
 
     # ---------- 后台任务：同一时间只跑一个 ----------
     def start(self, name, fn):
@@ -77,11 +84,12 @@ class App:
                 e = Path(p).suffix.lower() or "无扩展名"
                 others[e] = others.get(e, 0) + 1
             runs = [dict(r) for r in self.db.execute(
-                "SELECT run,sum(ok) ok,sum(1-ok) failed,sum(undone) undone,min(dst) dst FROM exports GROUP BY run ORDER BY run DESC")]
+                """SELECT run,sum(ok) ok,sum(1-ok) failed,sum(undone) undone,min(dst) dst,
+                   max(ok AND id IN(SELECT export_id FROM backups)) here FROM exports GROUP BY run ORDER BY run DESC""")]
             return {"root": store.setting(self.db, "root"), "out": store.setting(self.db, "out"),
-                    "has_key": bool(store.setting(self.db, "acoustid_key")),
+                    "has_key": bool(self.key()), "own_key": bool(store.setting(self.db, "acoustid_key")),
                     "tools": {t: bool(shutil.which(t)) for t in ("ffmpeg", "fpcalc")},
-                    "size": one("SELECT coalesce(sum(size),0) FROM tracks"), "counts": counts, "waiting": len(ex.waiting(self.db, self.lock)[0]),
+                    "size": one("SELECT coalesce(sum(size),0) FROM tracks"), "counts": counts, "waiting": len(ex.waiting(self.db, self.lock)[0]), "waiting_here": len(ex.waiting_here(self.db, self.lock)),
                     "status": status, "levels": levels, "others": others, "runs": runs}
 
     def where(self, q):
@@ -171,7 +179,7 @@ class App:
         w, args = self.where(q)
         with self.lock:
             rows = self.db.execute(f"SELECT * FROM tracks WHERE {w} AND status='pending' AND edited!=1 ORDER BY path", args).fetchall()
-            key = store.setting(self.db, "acoustid_key")
+            key = self.key()
         n = {"improved": 0, "not_found": 0, "failed": 0}
         broken = 0
 
@@ -274,8 +282,7 @@ class App:
     # ---------- 合并重复 ----------
     def merge(self, progress):
         dedupe.fill_prints(self.db, self.lock, progress)
-        with self.lock:
-            key = store.setting(self.db, "acoustid_key")
+        key = self.key()
 
         def judge(rows):
             """歌名互相矛盾时，看指纹库认哪一个。"""
@@ -325,6 +332,25 @@ class App:
                 self.db.execute("INSERT OR REPLACE INTO settings VALUES('acoustid_key',?)", ("" if b.get("clear") else key,))
                 self.db.commit()
             return {}
+        if path == "/api/pick":
+            return {"folder": desktop.pick_folder()}
+        if path == "/api/quit":
+            if self.job["running"]:
+                raise ValueError(f"“{self.job['name']}”还在进行，等它结束或先停止")
+            threading.Timer(0.3, self.quit).start()
+            return {}
+        if path == "/api/unpack":
+            def job(progress):
+                r = unpack(b["folder"], b["out"], progress, lambda: self.stop)
+                return {"out": b["out"], "zips": len(r), "audio": sum(x["audio"] for x in r),
+                        "notes": [f"{x['archive']}：{x['note']}" for x in r if x["note"]]}
+            if not str(b["out"]).strip():
+                raise ValueError("先选解压到哪个文件夹")
+            return self.start("解压", job)
+        if path == "/api/here":
+            if b.get("confirm") is not True:
+                raise ValueError("需要用户确认")
+            return self.start("处理", lambda pr: ex.process_here(self.db, self.lock, pr, lambda: self.stop))
         if path == "/api/export":
             with self.lock:
                 self.db.execute("INSERT OR REPLACE INTO settings VALUES('out',?)", (b["folder"],))
@@ -368,6 +394,7 @@ def handler(app, port):
 
     class H(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+        server_version = "Mojitune"
 
         def log_message(self, *a):
             pass
@@ -418,7 +445,7 @@ def handler(app, port):
             f = STATIC / ("index.html" if u.path == "/" else Path(u.path).name)
             if not f.is_file():
                 return self.send(404, b"", "text/plain")
-            self.send(200, f.read_bytes(), (mimetypes.guess_type(f.name)[0] or "text/plain") + "; charset=utf-8")
+            self.send(200, f.read_bytes(), TYPES.get(f.suffix, "text/plain") + "; charset=utf-8")
 
         def do_POST(self):
             body = self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 1 << 20))
@@ -456,7 +483,10 @@ def handler(app, port):
 
 
 def make(dbfile, port):
-    return ThreadingHTTPServer(("127.0.0.1", port), handler(App(dbfile), port))
+    app = App(dbfile)
+    s = ThreadingHTTPServer(("127.0.0.1", port), handler(app, port))
+    app.quit = s.shutdown
+    return s
 
 
 def free_port(port):
@@ -468,7 +498,21 @@ def free_port(port):
     raise RuntimeError("找不到空闲端口，请用 --port 指定")
 
 
+def running(port):
+    """这个端口上是不是已经开着本程序。"""
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/job", timeout=2) as r:
+            return r.headers.get("Server", "").startswith("Mojitune")
+    except (OSError, ValueError):
+        return False
+
+
 def serve(dbfile, port, open_browser):
+    if not dbfile and running(port):            # 重复打开：直接用已经在跑的那个
+        print("曲有名 Mojitune 已经在运行")
+        if open_browser:
+            webbrowser.open(f"http://127.0.0.1:{port}/")
+        return
     port = free_port(port)
     s = make(dbfile, port)
     url = f"http://127.0.0.1:{port}/"

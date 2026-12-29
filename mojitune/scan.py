@@ -114,9 +114,9 @@ def scan(db, root, progress=lambda done, total: None):
     for d, dirs, files in os.walk(root):
         dirs.sort()
         for f in sorted(files):
-            if f.startswith("._") or f == ".DS_Store":
+            if f.startswith(("._", ".mojitune-")) or f == ".DS_Store":
                 continue
-            rel = os.path.relpath(os.path.join(d, f), root)
+            rel = os.path.relpath(os.path.join(d, f), root).replace(os.sep, "/")
             (audio if Path(f).suffix.lower() in AUDIO else other).append(rel)
     progress(0, len(audio))
     known = {r["path"]: (r["size"], r["mtime"]) for r in

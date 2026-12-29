@@ -1,0 +1,62 @@
+# 推送 v 开头的标签时，打好三个系统的包，放进一个草稿 Release，检查后手动发布。也可以手动运行，只打包不发布。
+name: 打包发布
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+env:
+  PYTHONUTF8: "1"
+  UV_PYTHON: "3.12"
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: windows-latest, name: windows-x64}
+          - {os: macos-15, name: mac-arm64}
+          - {os: macos-15-intel, name: mac-intel}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: 标签要和版本号一致
+        if: github.ref_type == 'tag'
+        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" pyproject.toml
+      - uses: astral-sh/setup-uv@v10.4.2
+      - uses: actions/cache@v6
+        with:
+          path: vendor
+          key: tools-${{ matrix.name }}-${{ hashFiles('packaging/tools.sh') }}
+        id: tools
+      - if: steps.tools.outputs.cache-hit != 'true'
+        run: bash packaging/tools.sh
+      - name: 测试（用要打进包里的 ffmpeg）
+        run: PATH="$PWD/vendor/bin:$PATH" uv run pytest -q
+      - run: bash packaging/build.sh ${{ matrix.name }}
+      - run: bash packaging/smoke.sh ${{ matrix.name }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.name }}
+          path: dist/*.zip
+          compression-level: 0
+  release:
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: zips
+          merge-multiple: true
+      - run: |
+          cd zips && sha256sum *.zip > SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --generate-notes --title "曲有名 Mojitune $GITHUB_REF_NAME" *
+        env:
+          GH_TOKEN: ${{ github.token }}

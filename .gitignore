@@ -8,6 +8,10 @@ __pycache__/
 *.mp3
 *.wma
 local/
+build/
+dist/
+vendor/
+mojitune/acoustid.key
 开发记录.md
 音乐整理工具-开工说明.md
 .playwright-mcp/

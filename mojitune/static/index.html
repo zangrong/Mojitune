@@ -15,6 +15,7 @@
     <button data-tab="out">输出</button>
     <button data-tab="set">扫描与设置</button>
   </nav>
+  <button id="quit" title="停止后台服务">退出</button>
   <div id="job" hidden><span></span><progress></progress><button id="stop">停止</button></div>
 </header>
 
@@ -49,9 +50,22 @@
 
 <main id="out" hidden>
   <div class="card">
-    <h2>输出到新文件夹</h2>
+    <h2>保存结果</h2>
+    <div class="modes"><label><input type="radio" name="mode" value="new" checked> 输出到新文件夹（推荐）</label><label><input type="radio" name="mode" value="here"> 直接在原文件夹处理</label></div>
+    <div id="m-new">
     <p><b id="o-n"></b>。输出时会复制已通过的歌，写好标签，按“歌手 / 专辑 / 序号 歌名.mp3”命名。wma、flac、ape 等会转成 mp3。原文件不改动。</p>
-    <div class="row"><input id="o-dir" placeholder="例如 ~/Music/曲有名"><button id="o-go" class="main">开始输出</button></div>
+    <div class="row"><input id="o-dir" placeholder="例如 ~/Music/曲有名"><button class="pick-dir" data-for="o-dir">选择文件夹…</button><button id="o-go" class="main">开始输出</button></div>
+    </div>
+    <div id="m-here" hidden>
+      <p><b id="h-n"></b>。文件夹：<span id="h-dir" class="path"></span></p>
+      <ul class="risk">
+        <li><b>会直接改动你的原文件。</b>请先把整个文件夹备份一份。</li>
+        <li>mp3 只换标签，声音、文件名和位置不变。原标签会存一份，可以在下面撤销。</li>
+        <li>wma、flac、ape 等在旁边生成 mp3，原文件移到废纸篓。<b>无损格式转成 mp3 后音质回不来</b>，撤销也不会自动放回，要自己去废纸篓放回。</li>
+        <li>重复的歌不会删，待确认和跳过的歌不会动。</li>
+      </ul>
+      <div class="row"><label><input type="checkbox" id="h-ok"> 我已备份，知道会改动原文件</label><span class="grow"></span><button id="h-go" class="main" disabled></button></div>
+    </div>
   </div>
   <div class="card"><h2>输出记录</h2><div id="runs"></div></div>
   <div class="card">
@@ -70,12 +84,17 @@
   <div class="card">
     <h2>扫描音乐文件夹</h2>
     <p>只读取，不改动里面的任何文件。重新扫描时没变过的文件会保留你的确认结果。</p>
-    <div class="row"><input id="s-dir" placeholder="例如 ~/Downloads/music"><button id="s-go" class="main">开始扫描</button></div>
+    <div class="row"><input id="s-dir" placeholder="例如 ~/Downloads/music"><button class="pick-dir" data-for="s-dir">选择文件夹…</button><button id="s-go" class="main">开始扫描</button></div>
     <div id="s-info"></div>
   </div>
   <div class="card">
+    <h2>解压 zip</h2>
+    <p>把上面文件夹里的 zip 解压到另一个文件夹，再扫描那个文件夹。原压缩包不动，乱码的文件名会修好，整轨带 CUE 的切成单曲。rar、7z 请先自己解压。</p>
+    <div class="row"><input id="z-dir" placeholder="解压到哪个文件夹"><button class="pick-dir" data-for="z-dir">选择文件夹…</button><button id="z-go">开始解压</button></div>
+  </div>
+  <div class="card">
     <h2>声音指纹识别</h2>
-    <p>用来认出没有歌名的文件，只发送指纹，不上传音频。需要在 <a href="https://acoustid.org/new-application" target="_blank" rel="noreferrer">acoustid.org</a> 免费注册一个应用拿到 key，仅限非商业用途。</p>
+    <p>用来认出没有歌名的文件，只发送指纹，不上传音频。<span id="k-own">需要一个 key：</span>在 <a href="https://acoustid.org/new-application" target="_blank" rel="noreferrer">acoustid.org</a> 免费注册一个应用就能拿到，仅限非商业用途。</p>
     <div class="row"><input id="k" placeholder="粘贴 AcoustID 的 API key" autocomplete="off"><button id="k-go">验证并保存</button><button id="k-no" hidden>清除</button><span id="k-ok" class="hint"></span></div>
   </div>
   <div class="card"><h2>本机工具</h2><div id="tools"></div></div>

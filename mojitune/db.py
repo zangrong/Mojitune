@@ -1,7 +1,15 @@
+import os
 import sqlite3
+import sys
 from pathlib import Path
 
-DEFAULT = Path.home() / "Library/Application Support/Mojitune/library.db"
+if sys.platform == "win32":
+    _DATA = Path(os.environ.get("APPDATA") or Path.home() / "AppData/Roaming")
+elif sys.platform == "darwin":
+    _DATA = Path.home() / "Library/Application Support"
+else:
+    _DATA = Path.home() / ".local/share"
+DEFAULT = _DATA / "Mojitune/library.db"
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS tracks(
@@ -22,6 +30,8 @@ CREATE TABLE IF NOT EXISTS lookups(key TEXT PRIMARY KEY, response TEXT, at REAL)
 CREATE TABLE IF NOT EXISTS exports(
   id INTEGER PRIMARY KEY, run TEXT, track_id INT, src TEXT, dst TEXT,
   before TEXT, after TEXT, dst_sha256 TEXT, converted INT, ok INT, note TEXT, undone INT DEFAULT 0);
+CREATE TABLE IF NOT EXISTS backups(     -- 直接在原文件夹处理时，存原来的头尾标签，撤销用
+  export_id INTEGER PRIMARY KEY, head BLOB, tail BLOB, sha256 TEXT, mtime REAL);
 """
 
 
