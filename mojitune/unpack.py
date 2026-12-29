@@ -40,6 +40,8 @@ def listing(z):
 
 def unpack(root, out, progress=lambda d, t: None, stopped=lambda: False):
     """返回每个压缩包的结果。已经解过的跳过。"""
+    if not str(root).strip() or not str(out).strip():
+        raise ValueError("先选音乐文件夹和解压到的文件夹")
     root, out = Path(root).expanduser().resolve(), Path(out).expanduser().resolve()
     if out == root or root in out.parents or out in root.parents:
         raise ValueError("解压文件夹不能和原音乐文件夹互相包含")

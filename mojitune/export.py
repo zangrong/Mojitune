@@ -198,6 +198,8 @@ def export_one(src, dst, tags, cache):
 
 
 def check_out(root, out):
+    if not str(out).strip():
+        raise ValueError("先选输出文件夹")
     out = Path(out).expanduser().resolve()
     root = Path(root).resolve()
     if out == root or root in out.parents or out in root.parents:

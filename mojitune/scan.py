@@ -107,6 +107,8 @@ def read_one(args):
 
 
 def scan(db, root, progress=lambda done, total: None):
+    if not str(root).strip():               # 空路径会变成当前目录，双击打开时就是整个硬盘
+        raise ValueError("先选音乐文件夹")
     root = str(Path(root).expanduser().resolve())
     if not os.path.isdir(root):
         raise ValueError(f"文件夹不存在：{root}")
