@@ -35,7 +35,9 @@ def open_window(app, url, log):
             from webview.platforms.winforms import is_chromium
             if not is_chromium:                 # 没装 WebView2 时它会改用 IE 内核，页面跑不了
                 raise RuntimeError("没有 WebView2")
-        w = webview.create_window("曲有名 Mojitune", url + "?window", width=1280, height=820, min_size=(860, 560), text_select=True)
+        screen = webview.screens[0]             # 小屏幕放不下默认大小，直接最大化
+        w = webview.create_window("曲有名 Mojitune", url + "?window", width=1280, height=820, min_size=(860, 560), text_select=True,
+                                  maximized=screen.width < 1400 or screen.height < 900)
 
         def closing():
             if app.job["running"]:

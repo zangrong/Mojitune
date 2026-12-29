@@ -12,7 +12,7 @@ sha=$(command -v sha256sum || echo "shasum -a 256")      # Windows 只有前者�
 
 get() {     # 网址 sha256 → 当前文件夹里的文件
   local f="${1##*/}"
-  [ -f "$f" ] || curl -fsSL --retry 3 -o "$f" "$1"
+  [ -f "$f" ] || curl -fsSL --retry 6 --retry-delay 15 --retry-all-errors -o "$f" "$1"
   echo "$2  $f" | $sha -c - >&2
 }
 
