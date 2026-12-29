@@ -79,7 +79,7 @@ xattr -dr com.apple.quarantine /Applications/Mojitune.app
 
 支持 mp3、wma、asf、flac、ape、wav、m4a、aac、ogg、opus、wv、tta、aiff、mpc。文件夹里有 `cover.jpg`、`folder.jpg` 的会用作封面；有 `目录.txt` 之类曲目单的，会用来认编号命名的歌。
 
-以后有新歌，放进音乐文件夹再扫描一次就行，已经整理过的不受影响。
+以后有新歌，放进音乐文件夹再扫描一次就行，已经整理过的不受影响。想和以前的分开，在“扫描与设置”里点“开始新的一批”：现在的记录会存档，以后可以切回来。
 
 ### 一次处理多首
 

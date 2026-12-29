@@ -1,4 +1,5 @@
 import json
+import sqlite3
 import threading
 import urllib.error
 import urllib.request
@@ -154,3 +155,44 @@ def test_bundled_key_is_used_but_own_key_wins(tmp_path, monkeypatch):
     assert (app.key(), s["has_key"], s["own_key"]) == ("bundled", True, False) and "bundled" not in json.dumps(s)
     app.db.execute("INSERT INTO settings VALUES('acoustid_key','mine')")
     assert app.key() == "mine"
+
+
+def test_new_batch_archives_and_switches_back(tmp_path):
+    app = server.App(tmp_path / "t.db")
+    add = lambda i, p: app.db.execute("INSERT INTO tracks(id,root,path) VALUES(?,?,?)", (i, "/老歌", p))
+    put = lambda k, v: app.db.execute("INSERT OR REPLACE INTO settings VALUES(?,?)", (k, v))
+    songs = lambda: [r["path"] for r in app.db.execute("SELECT path FROM tracks")]
+    with pytest.raises(ValueError, match="没有记录"):
+        app.switch()
+    add(1, "旧.mp3"), put("root", "/老歌"), put("acoustid_key", "旧key")
+    app.db.execute("INSERT INTO exports(run,track_id,ok) VALUES('r',1,1)")
+    app.db.execute("INSERT INTO backups(export_id,head) VALUES(1,x'00')")
+    app.heard[1] = b"old"
+
+    app.job = {"name": "扫描", "running": True}
+    with pytest.raises(ValueError, match="还在进行"):
+        app.switch()
+    app.job = {"name": None, "running": False}
+    good, app.copy = app.copy, lambda db, p: (_ for _ in ()).throw(sqlite3.OperationalError("disk full"))
+    with pytest.raises(sqlite3.OperationalError):       # 存档失败，记录必须还在
+        app.switch()
+    assert songs() == ["旧.mp3"] and app.batches() == []
+    app.copy = good
+
+    app.switch()
+    assert songs() == [] and not app.heard and app.summary()["runs"] == [] and app.summary()["root"] is None
+    assert server.store.setting(app.db, "acoustid_key") == "旧key"
+    [old] = app.batches()
+    assert (old["count"], old["root"]) == (1, "/老歌")
+    with pytest.raises(ValueError, match="找不到"):
+        app.switch("../t.db")
+
+    add(1, "新.mp3"), put("acoustid_key", "新key")
+    app.switch(old["name"])
+    assert songs() == ["旧.mp3"] and server.store.setting(app.db, "acoustid_key") == "新key"
+    assert app.db.execute("SELECT count(*) FROM backups").fetchone()[0] == 1 and app.summary()["runs"][0]["ok"] == 1
+    [new] = app.batches()
+    app.switch(new["name"])
+    assert songs() == ["新.mp3"] and [b["count"] for b in app.batches()] == [1]
+    app.db.close()
+    assert server.App(tmp_path / "t.db").db.execute("SELECT path FROM tracks").fetchone()[0] == "新.mp3"

@@ -1,6 +1,6 @@
 [project]
 name = "mojitune"
-version = "0.1.1"
+version = "0.1.2"
 description = "曲有名 Mojitune：在本机整理老 mp3，修乱码、补歌名歌手、去重、统一命名"
 requires-python = ">=3.10"
 readme = "README.md"

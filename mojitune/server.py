@@ -3,12 +3,14 @@ import json
 import re
 import shutil
 import socket
+import sqlite3
 import subprocess
 import threading
 import traceback
 import urllib.request
 import webbrowser
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -34,6 +36,8 @@ FILTERS = {
 class App:
     def __init__(self, dbfile):
         self.db, self.lock = store.connect(dbfile), threading.RLock()
+        path = Path(dbfile or store.DEFAULT).expanduser()
+        self.archive = path.with_name(path.stem + "-存档")
         self.job, self.stop = {"name": None, "running": False}, False
         self.heard, self.hearing = {}, threading.Lock()
         self.quit = self.show = None
@@ -42,6 +46,60 @@ class App:
     def key(self):
         with self.lock:
             return store.setting(self.db, "acoustid_key") or desktop.bundled_key()
+
+    # ---------- 分批：旧记录整份存档，随时切回来 ----------
+    def batches(self):
+        out = []
+        with self.lock:
+            for p in sorted(self.archive.glob("*.db"), reverse=True):
+                db = store.connect(p)
+                n = db.execute("SELECT count(*) FROM tracks").fetchone()[0]
+                out.append({"name": p.name, "count": n, "root": store.setting(db, "root")})
+                db.close()
+        return out
+
+    def switch(self, name=None):
+        """存档现在的记录，再清空，或换成 name 那一份。只动记录，不动歌曲文件。"""
+        with self.lock:
+            if self.job["running"]:
+                raise ValueError(f"“{self.job['name']}”还在进行，等它结束或先停止")
+            if name is not None and name not in {p.name for p in self.archive.glob("*.db")}:
+                raise ValueError("找不到这份存档")
+            used = self.db.execute("SELECT EXISTS(SELECT 1 FROM tracks) OR EXISTS(SELECT 1 FROM exports)").fetchone()[0]
+            if name is None and not used:
+                raise ValueError("现在没有记录，直接扫描就行")
+            self.db.commit()
+            if used:                                # 先写成 .part，写完整了才算存档，失败时现有记录还在
+                self.archive.mkdir(exist_ok=True)
+                new = self.archive / datetime.now().strftime("%Y%m%d-%H%M%S-%f.db")
+                self.copy(self.db, new.with_suffix(".part"))
+                new.with_suffix(".part").rename(new)
+            if name is None:
+                for t in ("tracks", "others", "exports", "backups"):
+                    self.db.execute(f"DELETE FROM {t}")
+                self.db.execute("DELETE FROM settings WHERE key IN('root','out')")
+            else:
+                key = store.setting(self.db, "acoustid_key")
+                old = store.connect(self.archive / name)
+                old.backup(self.db)
+                old.close()
+                if key is not None:                 # key 用现在的，不退回存档时的
+                    self.db.execute("INSERT OR REPLACE INTO settings VALUES('acoustid_key',?)", (key,))
+            self.db.commit()
+            if name is not None:
+                (self.archive / name).unlink()
+            self.job = {"name": None, "running": False}
+        with self.hearing:                          # 编号会重新从 1 开始，试听缓存不能沿用
+            self.heard.clear()
+        return {}
+
+    @staticmethod
+    def copy(db, path):
+        dst = sqlite3.connect(path)
+        try:
+            db.backup(dst)
+        finally:
+            dst.close()
 
     # ---------- 后台任务：同一时间只跑一个 ----------
     def start(self, name, fn):
@@ -307,6 +365,8 @@ class App:
                 r = scan(self.db, b["folder"], progress)
                 return {**r, **analyze(self.db)}
             return self.start("扫描", job)
+        if path == "/api/batch":
+            return self.switch(b.get("name"))
         if path == "/api/status":
             return self.set_status(b)
         if path == "/api/edit":
@@ -383,6 +443,8 @@ class App:
             return self.tracks(q)
         if path == "/api/job":
             return self.job
+        if path == "/api/batches":
+            return self.batches()
         if path == "/api/converted":
             return ex.converted_originals(self.db, self.lock)
         if path == "/api/changes":

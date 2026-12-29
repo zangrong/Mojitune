@@ -88,6 +88,12 @@
     <div id="s-info"></div>
   </div>
   <div class="card">
+    <h2>分批整理</h2>
+    <p>开始新的一批，会把现在的记录存档，然后清空页面。歌曲文件不受影响。以前的批次可以随时切回来。</p>
+    <div class="row"><button id="n-go">开始新的一批</button></div>
+    <div id="batches"></div>
+  </div>
+  <div class="card">
     <h2>解压 zip</h2>
     <p>把上面文件夹里的 zip 解压到另一个文件夹，再扫描那个文件夹。原压缩包不动，乱码的文件名会修好，整轨带 CUE 的切成单曲。rar、7z 请先自己解压。</p>
     <div class="row"><input id="z-dir" placeholder="解压到哪个文件夹"><button class="pick-dir" data-for="z-dir">选择文件夹…</button><button id="z-go">开始解压</button></div>
