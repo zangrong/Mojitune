@@ -161,6 +161,7 @@ $$("[name=mode]").forEach(x=>x.onchange=()=>{const h=$("[name=mode]:checked").va
 $("#h-go").onclick=async()=>{ if(await ask(`直接改动 ${S.sum.waiting_here} 首原文件？`,`文件夹：${S.sum.root}\n\nmp3 换标签；其他格式转成 mp3，原文件移到废纸篓。`,"开始处理")){await api("here",{confirm:true});$("#h-ok").checked=false;poll()} };
 $$(".pick-dir").forEach(b=>b.onclick=async()=>{ b.disabled=true; try{const r=await api("pick",{}); if(r.folder)$("#"+b.dataset.for).value=r.folder}finally{b.disabled=false} });
 $("#z-go").onclick=async()=>{ if(!$("#s-dir").value.trim())return toast("先在上面选音乐文件夹"); await api("unpack",{folder:$("#s-dir").value.trim(),out:$("#z-dir").value.trim()});poll() };
+$("#quit").hidden=location.search==="?window";       // 独立窗口直接关窗口
 $("#quit").onclick=async()=>{ if(await ask("退出曲有名？","后台服务会停止，已保存的结果不受影响。下次重新打开程序就行。","退出")){A.pause();await api("quit",{});document.body.innerHTML='<p class="empty">已退出，可以关掉这个页面。</p>'} };
 $("#runs").onclick=async e=>{ const u=e.target.dataset.undo,f=e.target.dataset.failed;
   if(u&&await ask(...e.target.dataset.here?["撤销这次处理？","把 mp3 原来的标签装回去。处理后你又改过的不动；转换过的歌，原文件在废纸篓里，要自己放回。","撤销"]:["撤销这次输出？",`把输出的 ${e.target.dataset.n} 个新文件移到废纸篓。原文件不受影响；输出后你又改过的文件会保留。`,"撤销"])){await api("undo",{run:u});poll()}

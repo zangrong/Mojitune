@@ -1,7 +1,6 @@
 import argparse
 import json
 import multiprocessing
-import subprocess
 import sys
 
 from . import db as store
@@ -14,15 +13,6 @@ def main():
         if f:
             f.reconfigure(encoding="utf-8", errors="replace")      # Windows 重定向时默认编码写不了中文
     desktop.use_bundled_tools()
-    if sys.platform == "darwin" and getattr(sys, "frozen", False) and len(sys.argv) == 1:
-        # 双击 .app：服务放到后台，自己马上退出。这样再双击一次还能重新打开网页
-        if "/AppTranslocation/" in sys.executable:      # 没挪过位置的未签名程序，系统会放到临时位置运行，随时可能失效
-            subprocess.run(["osascript", "-e", 'display dialog "请先把 Mojitune 拖到“应用程序”文件夹，再打开。" buttons {"知道了"} default button 1 with title "曲有名 Mojitune"'])
-            return
-        store.DEFAULT.parent.mkdir(parents=True, exist_ok=True)
-        with open(store.DEFAULT.parent / "log.txt", "w") as log:
-            subprocess.Popen([sys.executable, "serve"], stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
-        return
     p = argparse.ArgumentParser(prog="mojitune", description="曲有名 Mojitune：整理本机老歌")
     p.add_argument("--db", help=f"数据库位置，默认在 {store.DEFAULT.parent}")
     sub = p.add_subparsers(dest="cmd")
@@ -32,9 +22,10 @@ def main():
     u.add_argument("folder")
     u.add_argument("out")
     sub.add_parser("analyze", help="重新计算整理建议")
-    w = sub.add_parser("serve", help="打开网页界面（默认）")
+    w = sub.add_parser("serve", help="打开操作界面（默认）")
     w.add_argument("--port", type=int, default=8730)
     w.add_argument("--no-open", action="store_true")
+    w.add_argument("--window", action="store_true", help="用独立窗口打开，不用浏览器。发布版默认如此")
     a = p.parse_args()
     if a.cmd == "unpack":
         from .unpack import unpack
@@ -51,7 +42,8 @@ def main():
         print(json.dumps(analyze(db), ensure_ascii=False))
     if a.cmd in (None, "serve"):
         from .server import serve
-        serve(a.db, getattr(a, "port", 8730), not getattr(a, "no_open", False))
+        window = getattr(a, "window", False) or getattr(sys, "frozen", False)
+        serve(a.db, getattr(a, "port", 8730), not getattr(a, "no_open", False), window)
 
 
 if __name__ == "__main__":

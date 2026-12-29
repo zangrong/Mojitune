@@ -22,10 +22,10 @@
 
 程序没有购买代码签名，第一次打开系统会拦一下：
 
-- **Windows**：双击 `Mojitune.exe`，提示“Windows 已保护你的电脑”时，点“更多信息”→“仍要运行”。黑色窗口是程序本身，用的时候别关。
-- **Mac**：先把 `Mojitune` 拖到“应用程序”文件夹再双击。提示无法验证时点“完成”，然后到“系统设置 → 隐私与安全性”，点“仍要打开”。
+- **Windows**：双击 `Mojitune.exe`，提示“Windows 已保护你的电脑”时，点“更多信息”→“仍要运行”。
+- **Mac**：双击 `Mojitune`，提示无法验证时点“完成”，然后到“系统设置 → 隐私与安全性”，点“仍要打开”。
 
-打开后浏览器会自动出现操作页面。页面关掉了，再双击一次就回来。用完点页面上的“退出”。
+程序有自己的窗口，用完关掉窗口就退出。少数没有 WebView2 的旧 Windows 10 会改用浏览器打开。
 
 ## 使用
 
@@ -81,7 +81,8 @@
 
 ```bash
 uv sync
-uv run mojitune                   # 自动打开浏览器
+uv run mojitune                   # 用浏览器打开
+uv run --extra window mojitune serve --window   # 用独立窗口打开，和发布版一样
 ```
 
 改了 `mojitune/static/` 里的网页文件，刷新浏览器就生效；改了 `.py` 要重启：按 Ctrl+C，再运行 `uv run mojitune`。
@@ -94,7 +95,7 @@ uv run python tests/recognition.py 数据库 结果.csv   # 联网识别率，�
 
 打包：`bash packaging/tools.sh` 准备 ffmpeg 和 fpcalc，`bash packaging/build.sh mac-arm64` 打成 zip，`bash packaging/smoke.sh mac-arm64` 用打好的包实际跑一遍。发布新版本：改 `pyproject.toml` 的版本号，推送同名标签（如 `v0.1.0`），GitHub 会打好三个系统的包，放进一个草稿 Release。
 
-依赖：tinytag（MIT）、OpenCC（Apache-2.0）、Send2Trash（BSD）。ffmpeg 和 fpcalc 作为外部程序调用，发布包里带的是 LGPL 版，见 [第三方软件](packaging/THIRD-PARTY.md)。写标签的代码是自己实现的，没有使用 GPL 代码。
+依赖：tinytag（MIT）、OpenCC（Apache-2.0）、Send2Trash（BSD），独立窗口用 pywebview（BSD）。ffmpeg 和 fpcalc 作为外部程序调用，发布包里带的是 LGPL 版，见 [第三方软件](packaging/THIRD-PARTY.md)。写标签的代码是自己实现的，没有使用 GPL 代码。
 
 ## 协议
 

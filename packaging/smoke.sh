@@ -15,3 +15,4 @@ else
 fi
 # 不让程序找到系统里装的 ffmpeg，确认用的是自带的
 uv run python packaging/smoke.py "$exe" "$t"
+uv run python packaging/smoke_window.py "$exe" "$t"

@@ -12,6 +12,9 @@ dependencies = [
     "send2trash>=1.8.3",
 ]
 
+[project.optional-dependencies]
+window = ["pywebview>=6.2"]
+
 [project.scripts]
 mojitune = "mojitune.__main__:main"
 

@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 name="Mojitune-$(uv version --short)-$1"
 
-uv run --with pyinstaller==6.22.3 pyinstaller --noconfirm --log-level WARN --workpath build --distpath build/dist packaging/mojitune.spec
+uv run --extra window --with pyinstaller==6.22.3 --with pillow pyinstaller --noconfirm --log-level WARN --workpath build --distpath build/dist packaging/mojitune.spec
 
 out="dist/$name"
 rm -rf "$out" "$out.zip"
@@ -19,11 +19,12 @@ else
 fi
 cp LICENSE "$out/licenses/Mojitune-MIT.txt"
 cp packaging/THIRD-PARTY.md vendor/licenses/* "$out/licenses/"
-uv run python -c '
+uv run --extra window python -c '
 import importlib.metadata as m, pathlib, shutil, sys
-for p in ("tinytag", "opencc", "send2trash"):
-    f = next(f for f in m.files(p) if f.name == "LICENSE")
-    shutil.copy(f.locate(), pathlib.Path(sys.argv[1]) / f"{p}-LICENSE.txt")
+for d in m.distributions():
+    for f in d.files or ():
+        if f.name.upper().startswith("LICEN") and ".dist-info" in str(f) and d.name.lower() not in ("mojitune", "pytest", "pluggy", "iniconfig", "packaging", "pygments"):
+            shutil.copy(f.locate(), pathlib.Path(sys.argv[1]) / f"{d.name}-LICENSE.txt")
 ' "$out/licenses"
 
 if [ "$(uname)" = Darwin ]; then

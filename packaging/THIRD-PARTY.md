@@ -8,6 +8,10 @@
 | tinytag | MIT | https://github.com/tinytag/tinytag |
 | OpenCC | Apache-2.0 | https://github.com/BYVoid/OpenCC |
 | Send2Trash | BSD-3-Clause | https://github.com/arsenetar/send2trash |
+| pywebview | BSD-3-Clause | https://github.com/r0x0r/pywebview |
+| bottle、proxy_tools（pywebview 用到） | MIT | https://github.com/bottlepy/bottle 、https://github.com/jtushman/proxy_tools |
+| PyObjC（只在 mac 版） | MIT | https://github.com/ronaldoussoren/pyobjc |
+| Python.NET、clr_loader（只在 Windows 版） | MIT | https://github.com/pythonnet/pythonnet |
 | Python | PSF | https://www.python.org/ |
 | PyInstaller 启动器 | GPL 2，带例外条款，允许打包任何协议的程序 | https://github.com/pyinstaller/pyinstaller |
 

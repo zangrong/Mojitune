@@ -36,7 +36,8 @@ class App:
         self.db, self.lock = store.connect(dbfile), threading.RLock()
         self.job, self.stop = {"name": None, "running": False}, False
         self.heard, self.hearing = {}, threading.Lock()
-        self.quit = None
+        self.quit = self.show = None
+        self.pick = desktop.pick_folder
 
     def key(self):
         with self.lock:
@@ -333,7 +334,10 @@ class App:
                 self.db.commit()
             return {}
         if path == "/api/pick":
-            return {"folder": desktop.pick_folder()}
+            return {"folder": self.pick()}
+        if path == "/api/show":
+            self.show()
+            return {}
         if path == "/api/quit":
             if self.job["running"]:
                 raise ValueError(f"“{self.job['name']}”还在进行，等它结束或先停止")
@@ -485,7 +489,7 @@ def handler(app, port):
 def make(dbfile, port):
     app = App(dbfile)
     s = ThreadingHTTPServer(("127.0.0.1", port), handler(app, port))
-    app.quit = s.shutdown
+    app.quit, app.show, s.app = s.shutdown, lambda: webbrowser.open(f"http://127.0.0.1:{port}/"), app
     return s
 
 
@@ -507,17 +511,26 @@ def running(port):
         return False
 
 
-def serve(dbfile, port, open_browser):
+def serve(dbfile, port, open_ui, window=False):
     if not dbfile and running(port):            # 重复打开：直接用已经在跑的那个
         print("曲有名 Mojitune 已经在运行")
-        if open_browser:
-            webbrowser.open(f"http://127.0.0.1:{port}/")
+        if open_ui:
+            urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{port}/api/show", b"{}", {"Content-Type": "application/json"}), timeout=5).close()
         return
     port = free_port(port)
     s = make(dbfile, port)
     url = f"http://127.0.0.1:{port}/"
     print(f"曲有名 Mojitune 已启动：{url}（按 Ctrl+C 退出）", flush=True)
-    if open_browser:
+    if open_ui and window:
+        threading.Thread(target=s.serve_forever, daemon=True).start()
+        if desktop.open_window(s.app, url, Path(dbfile or store.DEFAULT).parent / "log.txt"):
+            return
+        webbrowser.open(url)                    # 窗口打不开就退回浏览器，等页面上点“退出”
+        done = threading.Event()
+        s.app.quit = done.set
+        done.wait()
+        return
+    if open_ui:
         webbrowser.open(url)
     try:
         s.serve_forever()
