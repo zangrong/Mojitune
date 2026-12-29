@@ -4,7 +4,7 @@ import re
 from collections import Counter, defaultdict
 from pathlib import Path
 
-from . import tracklist
+from . import classical, tracklist
 from .infer import Known, clean, fold, folder_artist, is_code, is_placeholder, learn_ad_names, parse_name, suspect, tidy_album, tidy_title
 from .mojibake import LABELS, is_junk, repair, undo_double
 
@@ -48,11 +48,13 @@ def fix_tags(tags, path, common):
     return out, repaired
 
 
-def propose(path, fixed, known, ad_names, listed=None):
+def propose(path, fixed, known, ad_names, listed=None, group=None):
     parts = Path(path).parts[:-1]
     fields = {}
     for k, (v, why, level) in fixed.items():
         if k in TEXT:
+            if "??" in v:                           # 转存时丢了字，只剩没坏的那段
+                v, why, level = max(re.split(r"\?+\d*", v), key=len).strip(), why + "，去掉了丢失的字", "mid"
             c, had_ad = clean(v, ad_names)
             if had_ad:
                 why += "，去掉了广告"
@@ -70,12 +72,12 @@ def propose(path, fixed, known, ad_names, listed=None):
     if "album" in fields:
         v, why, level = fields["album"]
         fields["album"] = (tidy_album(v, fields.get("track", (None,))[0]), why, level)
-    name = parse_name(Path(path).stem, parts, known, ad_names)
+    name = group or parse_name(Path(path).stem, parts, known, ad_names)
     inferred = False
-    for k in ("title", "artist", "track"):
+    for k in ("title", "artist", "track", "album"):
         if k not in fields and k in name:
             fields[k] = name[k]
-            inferred = inferred or k != "track"
+            inferred = inferred or k in ("title", "artist")
         elif k == "title" and k in fields and k in name and fields[k][2] != "high" \
                 and fold(fields[k][0]) == fold(name[k][0]):
             fields[k] = (fields[k][0], fields[k][1] + "，和文件名一致", "high")
@@ -88,7 +90,7 @@ def propose(path, fixed, known, ad_names, listed=None):
             fields.setdefault("album", (d["album"], why, "mid"))
         if "artist" not in fields and (a := tracklist.artist_of(d, known)):
             fields["artist"] = (a[0], f"曲目单“{d['file'].name}”", a[1])
-    fa = folder_artist(parts, known)
+    fa = None if group else folder_artist(parts, known)
     if fa and ("artist" not in fields or fields["artist"][2] == "low" and fa[2] == "high"):
         fields["artist"] = fa
         inferred = True
@@ -180,6 +182,9 @@ def analyze(db):
     ad_names = learn_ad_names(f[k][0] for f, _ in fixed.values() for k in TEXT if k in f)
     known = Known(clean(f["artist"][0], ad_names)[0] for f, _ in fixed.values() if "artist" in f)
     lists = {root: tracklist.find(root, tracklist.JUNK) for root in {r["root"] for r in rows} if Path(root).is_dir()}
+    groups = {}
+    for root in {r["root"] for r in rows}:
+        groups |= classical.read([(r["id"], r["path"], fixed[r["id"]][0].get("artist", (None,))[0]) for r in rows if r["root"] == root])
     proposals, stats = {}, defaultdict(int)
     for r in rows:
         if r["edited"] or r["status"] != "pending" and r["proposal"]:      # 改过、联网补过、已通过的不覆盖
@@ -187,7 +192,7 @@ def analyze(db):
             continue
         f, repaired = fixed[r["id"]]
         p, level, inferred = propose(r["path"], f, known, ad_names,
-                                            tracklist.lookup(lists.get(r["root"], {}), Path(r["root"]) / r["path"]))
+                                            tracklist.lookup(lists.get(r["root"], {}), Path(r["root"]) / r["path"]), groups.get(r["id"]))
         if doubt(p) and "title" in p and "artist" in p:
             level = "low"
         proposals[r["id"]] = p
