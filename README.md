@@ -25,7 +25,7 @@
 
 ## 下载安装
 
-在 Releases 页面下载对应的 zip，解压就能用，不用另装别的软件。
+在 [Releases 页面](https://github.com/zangrong/Mojitune/releases/latest)下载对应的 zip，解压就能用，不用另装别的软件。
 
 | 电脑 | 下载 |
 |---|---|
