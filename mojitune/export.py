@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import tempfile
 import time
+import unicodedata
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -18,6 +19,7 @@ from pathlib import Path
 from send2trash import send2trash
 from tinytag import TinyTag
 
+from .db import setting
 from .scan import AUDIO, audio_range, hashes, scan
 
 BITRATES = (32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320)
@@ -97,8 +99,26 @@ def seconds(path):
 
 # ---------- 命名 ----------
 
+_KO = ("g kk n d tt r m b pp s ss _ j jj ch k t p h".replace("_", "-").split(" "), "a ae ya yae eo e yeo ye o wa wae oe yo u wo we wi yu eu ui i".split(" "),
+       " k k k n n n t l k m p l l p l m p p t t ng t t k t p t".split(" "))
+
+
+def portable(s):
+    """é、バ、마 在系统里各有两种存法，访达往某些移动硬盘上拷会因此报“已存在”。换成只有一种存法的写法：e、ハ゛、ma。"""
+    out = ""
+    for c in unicodedata.normalize("NFC", s):
+        d = unicodedata.normalize("NFD", c)
+        if "가" <= c <= "힣":
+            n = ord(c) - 0xAC00
+            c = _KO[0][n // 588].strip("-") + _KO[1][n % 588 // 28] + _KO[2][n % 28]
+        elif d != c:
+            c = "".join({"\u3099": "゛", "\u309a": "゜"}.get(x, "" if unicodedata.combining(x) else x) for x in d)
+        out += c
+    return out
+
+
 def safe(s, limit=60 if os.name == "nt" else 80):      # Windows 整条路径不能超过 260 字
-    s = re.sub(r'[/\\:*?"<>|\x00-\x1f]', "_", s).strip(" .")
+    s = re.sub(r'[/\\:*?"<>|\x00-\x1f]', "_", portable(s)).strip(" .")
     while len(s.encode()) > limit * 3 or len(s) > limit:
         s = s[:-1].rstrip(" .")
     if re.fullmatch(r"(con|prn|aux|nul|com\d|lpt\d)(\..*)?", s, re.I):      # Windows 不许用的名字
@@ -527,8 +547,10 @@ def changes(db, lock):
     with lock:
         rows = db.execute("""SELECT e.id eid,e.dst,e.dst_sha256,e.after,e.id IN(SELECT export_id FROM backups) here,t.* FROM exports e JOIN tracks t ON t.id=e.track_id
                              WHERE e.ok=1 AND e.undone=0 ORDER BY e.dst""").fetchall()
+        out = setting(db, "out")
+    out = out and Path(out).expanduser().resolve()
     have = {r["id"]: r for r in rows if not r["here"]}
-    update, drop = [], []
+    update, drop, rename = [], [], []
     for r in rows:
         new, old = values(json.loads(r["proposal"])), json.loads(r["after"])
         show = lambda v: " · ".join(v.get(k, "") for k in ("title", "artist", "album") if v.get(k))
@@ -536,7 +558,36 @@ def changes(db, lock):
             drop.append({"id": r["id"], "dst": r["dst"], "keep": keep["dst"], "bitrate": r["bitrate"], "keep_bitrate": keep["bitrate"]})
         elif r["status"] == "approved" and new != old and "title" in new and "artist" in new:
             update.append({"id": r["id"], "dst": r["dst"], "old": show(old), "new": show(new)})
-    return {"update": update, "drop": drop}
+        if not r["here"] and out and out in Path(r["dst"]).parents and portable(name := str(Path(r["dst"]).relative_to(out))) != name:
+            rename.append({"eid": r["eid"], "dst": r["dst"], "old": name, "new": portable(name)})
+    return {"update": update, "drop": drop, "rename": rename}
+
+
+def _rename(db, lock, out, item):
+    """只改文件夹和文件的名字，标签不动。"""
+    with lock:
+        r = db.execute("SELECT e.dst,e.track_id,t.root,t.path FROM exports e JOIN tracks t ON t.id=e.track_id WHERE e.id=? AND e.ok=1 AND e.undone=0", (item["eid"],)).fetchone()
+        if not r or r["dst"] != item["dst"] or not os.path.exists(r["dst"]):     # 刚才更新或去掉了
+            return 0
+        old, new, n = Path(r["dst"]), out / item["new"], 2
+        first = new
+        while new.exists():
+            new, n = first.with_name(f"{first.stem} ({n}).mp3"), n + 1
+        new.parent.mkdir(parents=True, exist_ok=True)
+        old.rename(new)
+        db.execute("UPDATE exports SET dst=? WHERE id=?", (str(new), item["eid"]))
+        if r["dst"] == os.path.join(r["root"], r["path"]):                       # adopt 登记的，原文件就是它
+            db.execute("UPDATE tracks SET path=? WHERE id=?", (new.relative_to(r["root"]).as_posix(), r["track_id"]))
+        db.commit()
+    for d in old.parents:                                                        # 只清空出来的空文件夹
+        if d == out:
+            break
+        (d / ".DS_Store").unlink(missing_ok=True) if os.listdir(d) == [".DS_Store"] else None
+        try:
+            d.rmdir()
+        except OSError:
+            break
+    return 1
 
 
 def apply_changes(db, lock, out, progress=lambda d, t: None, stopped=lambda: False, trash=to_trash):
@@ -611,6 +662,7 @@ def apply_changes(db, lock, out, progress=lambda d, t: None, stopped=lambda: Fal
                 keep.rename(old)
                 db.execute("UPDATE exports SET dst=? WHERE dst=? AND ok=1 AND undone=0", (str(old), str(keep)))
                 db.commit()
+    count["renamed"] = sum(_rename(db, lock, out, x) for x in changes(db, lock)["rename"]) if not stopped() else 0      # 上面可能动过名字，重新列
     if out and db.execute("SELECT 1 FROM exports WHERE run=?", (run,)).fetchone():
         write_log(db, lock, run, out)
     return {**count, "kept": kept}

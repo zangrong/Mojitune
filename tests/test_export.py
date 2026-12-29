@@ -94,7 +94,7 @@ def test_apply_changes_rewrites_and_drops_only_after_listing(lib):
     db, lock, tmp = lib
     before = snapshot(tmp / "src")
     export(db, lock, tmp / "out")
-    assert changes(db, lock) == {"update": [], "drop": []}
+    assert changes(db, lock) == {"update": [], "drop": [], "rename": []}
     a, b = (db.execute("SELECT track_id i,dst FROM exports e JOIN tracks t ON t.id=e.track_id WHERE t.ext=?", (x,)).fetchone() for x in (".mp3", ".wma"))
     p = json.loads(db.execute("SELECT proposal FROM tracks WHERE id=?", (b["i"],)).fetchone()[0])
     p["album"] = {"value": "寓言", "basis": "x", "level": "high"}
@@ -111,7 +111,7 @@ def test_apply_changes_rewrites_and_drops_only_after_listing(lib):
     db.execute("UPDATE tracks SET merged_into=? WHERE id=?", (b["i"], a["i"]))
     assert [x["id"] for x in changes(db, lock)["drop"]] == [a["i"]]
     assert apply_changes(db, lock, tmp / "out", trash=os.unlink)["dropped"] == 1
-    assert not os.path.exists(a["dst"]) and changes(db, lock) == {"update": [], "drop": []}
+    assert not os.path.exists(a["dst"]) and changes(db, lock) == {"update": [], "drop": [], "rename": []}
     assert export(db, lock, tmp / "out")["ok"] == 0
     assert snapshot(tmp / "src") == before
 
@@ -260,5 +260,29 @@ def test_new_batch_joins_songs_already_in_out(tmp_path):
     assert sorted(p.name for p in out.rglob("*.mp3")) == ["暗涌.mp3", "红豆.mp3", "闷.mp3"]
     assert TinyTag.get(next(out.rglob("闷.mp3"))).bitrate > 200
     assert app.export(lambda d, t: None, str(out))["ok"] == 0
-    assert changes(app.db, app.lock) == {"update": [], "drop": []}
+    assert changes(app.db, app.lock) == {"update": [], "drop": [], "rename": []}
     app.db.close()
+
+
+def test_names_with_two_spellings_are_made_portable(lib):
+    from unicodedata import normalize
+
+    from mojitune.export import portable
+    for a, b in {"Céline Dion": "Celine Dion", "ミリオンセラーアルバム": "ミリオンセラーアルハ゛ム", "ぱ": "は゜", "마리오 & 송보람": "mario & songboram", "王菲 ABC～": "王菲 ABC～"}.items():
+        assert portable(a) == portable(normalize("NFD", a)) == b and normalize("NFC", b) == normalize("NFD", b)
+
+    db, lock, tmp = lib
+    out = (tmp / "out").resolve()
+    assert export(db, lock, out)["ok"] == 2
+    (out / "王菲/未知专辑").rename(out / "王菲/アルバム")          # 旧版本输出的
+    (out / "王菲/アルバム/.DS_Store").write_bytes(b"")
+    old = out / "王菲/アルバム/闷.mp3"
+    db.execute("UPDATE exports SET dst=? WHERE dst LIKE '%闷.mp3'", (str(old),))
+    db.execute("INSERT INTO settings VALUES('out',?)", (str(out),))
+    data = old.read_bytes()
+    [x] = changes(db, lock)["rename"]
+    assert old.exists() and x["new"].endswith("アルハ゛ム/闷.mp3")
+    assert apply_changes(db, lock, out)["renamed"] == 1
+    assert (out / "王菲/アルハ゛ム/闷.mp3").read_bytes() == data and not old.parent.exists()
+    assert changes(db, lock) == {"update": [], "drop": [], "rename": []}
+    assert undo(db, lock, db.execute("SELECT run FROM exports").fetchone()[0], os.unlink)["moved"] == 2
