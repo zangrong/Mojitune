@@ -40,6 +40,10 @@ jobs:
         run: bash packaging/tools.sh
       - name: 测试（用要打进包里的 ffmpeg）
         run: PATH="$PWD/vendor/bin:$PATH" uv run pytest -q
+      - name: 放入 AcoustID key（存在仓库的 Secrets 里，没设就不带）
+        run: if [ -n "$ACOUSTID_KEY" ]; then printf %s "$ACOUSTID_KEY" > mojitune/acoustid.key; else echo "::notice::没有设置 ACOUSTID_KEY，这个包不带 key"; fi
+        env:
+          ACOUSTID_KEY: ${{ secrets.ACOUSTID_KEY }}
       - run: bash packaging/build.sh ${{ matrix.name }}
       - run: bash packaging/smoke.sh ${{ matrix.name }}
       - uses: actions/upload-artifact@v7

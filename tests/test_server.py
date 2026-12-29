@@ -142,3 +142,15 @@ def test_here_needs_confirm_and_quit_stops(site):
     assert site("/api/here", {})[0] == 400
     assert site("/api/unpack", {"folder": "/x", "out": " "})[0] == 400
     assert site("/api/quit", {})[0] == 200
+
+
+def test_bundled_key_is_used_but_own_key_wins(tmp_path, monkeypatch):
+    f = tmp_path / "acoustid.key"
+    monkeypatch.setattr(server.desktop, "KEY_FILE", f)
+    app = server.App(tmp_path / "t.db")
+    assert app.key() == ""
+    f.write_text("bundled\n")
+    s = app.summary()
+    assert (app.key(), s["has_key"], s["own_key"]) == ("bundled", True, False) and "bundled" not in json.dumps(s)
+    app.db.execute("INSERT INTO settings VALUES('acoustid_key','mine')")
+    assert app.key() == "mine"
