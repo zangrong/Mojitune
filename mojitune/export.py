@@ -286,7 +286,7 @@ def adopt(db, lock, out, progress=lambda d, t: None):
         live = db.execute("SELECT e.id,e.dst,t.root,t.path FROM exports e JOIN tracks t ON t.id=e.track_id WHERE e.ok=1 AND e.undone=0").fetchall()
     skip = set()
     for r in live:
-        own = r["root"] == out and r["dst"] == os.path.join(out, r["path"])
+        own = r["root"] == out and Path(r["dst"]) == Path(out, r["path"])      # 按路径比：Windows 上斜杠可能混用
         try:
             st = os.stat(r["dst"])
             if not own:                                 # 按文件号认，不怕路径的大小写或编码写法不同
@@ -304,7 +304,7 @@ def adopt(db, lock, out, progress=lambda d, t: None):
             db.execute("UPDATE tracks SET status='approved',edited=1,merged_into=NULL,level=?,proposal=? WHERE id=?",
                        ("high" if "title" in p and "artist" in p else "none", mine or json.dumps(p, ensure_ascii=False), r["id"]))
             db.execute("DELETE FROM exports WHERE track_id=? AND undone=0", (r["id"],))
-            path = os.path.join(out, r["path"])
+            path = str(Path(out, r["path"]))
             db.execute("INSERT INTO exports(run,track_id,src,dst,before,after,dst_sha256,converted,ok) VALUES('',?,?,?,?,?,?,0,1)",
                        (r["id"], path, path, r["tags"], json.dumps(values(p), ensure_ascii=False), r["sha256"]))
         db.commit()
@@ -576,7 +576,7 @@ def _rename(db, lock, out, item):
         new.parent.mkdir(parents=True, exist_ok=True)
         old.rename(new)
         db.execute("UPDATE exports SET dst=? WHERE id=?", (str(new), item["eid"]))
-        if r["dst"] == os.path.join(r["root"], r["path"]):                       # adopt 登记的，原文件就是它
+        if old == Path(r["root"], r["path"]):                                    # adopt 登记的，原文件就是它
             db.execute("UPDATE tracks SET path=? WHERE id=?", (new.relative_to(r["root"]).as_posix(), r["track_id"]))
         db.commit()
     for d in old.parents:                                                        # 只清空出来的空文件夹
@@ -617,7 +617,7 @@ def apply_changes(db, lock, out, progress=lambda d, t: None, stopped=lambda: Fal
                 db.execute("UPDATE tracks SET status='merged' WHERE id=?", (r["id"],))
                 db.commit()
             count["dropped"] += 1
-            freed.append((Path(item["keep"]), old))
+            freed.append((item["keep"], old))
         else:
             tags, src = values(json.loads(r["proposal"])), os.path.join(r["root"], r["path"])
             if r["here"]:
@@ -656,11 +656,12 @@ def apply_changes(db, lock, out, progress=lambda d, t: None, stopped=lambda: Fal
                 d.rmdir()
             except OSError:
                 break
-    for keep, old in freed:                             # “歌名 (2).mp3”替下了“歌名.mp3”，就用回原来的名字
+    for was, old in freed:                              # “歌名 (2).mp3”替下了“歌名.mp3”，就用回原来的名字
+        keep = Path(was)
         if keep.parent == old.parent and re.fullmatch(re.escape(old.stem) + r" \(\d+\)", keep.stem) and keep.exists() and not old.exists():
             with lock:
                 keep.rename(old)
-                db.execute("UPDATE exports SET dst=? WHERE dst=? AND ok=1 AND undone=0", (str(old), str(keep)))
+                db.execute("UPDATE exports SET dst=? WHERE dst=? AND ok=1 AND undone=0", (str(old), was))
                 db.commit()
     count["renamed"] = sum(_rename(db, lock, out, x) for x in changes(db, lock)["rename"]) if not stopped() else 0      # 上面可能动过名字，重新列
     if out and db.execute("SELECT 1 FROM exports WHERE run=?", (run,)).fetchone():

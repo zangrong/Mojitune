@@ -9,7 +9,7 @@ from tinytag import TinyTag
 
 from mojitune import db as store
 from mojitune.analyze import analyze
-from mojitune.export import apply_changes, changes, check_out, converted_originals, export, pick_bitrate, process_here, safe, trash_originals, undo, waiting, waiting_here
+from mojitune.export import adopt, apply_changes, changes, check_out, converted_originals, export, pick_bitrate, process_here, safe, trash_originals, undo, waiting, waiting_here
 from mojitune.scan import hashes, scan
 
 ff = shutil.which("ffmpeg")
@@ -281,8 +281,23 @@ def test_names_with_two_spellings_are_made_portable(lib):
     db.execute("INSERT INTO settings VALUES('out',?)", (str(out),))
     data = old.read_bytes()
     [x] = changes(db, lock)["rename"]
-    assert old.exists() and x["new"].endswith("アルハ゛ム/闷.mp3")
+    assert old.exists() and x["new"].endswith(os.path.join("アルハ゛ム", "闷.mp3"))
     assert apply_changes(db, lock, out)["renamed"] == 1
     assert (out / "王菲/アルハ゛ム/闷.mp3").read_bytes() == data and not old.parent.exists()
     assert changes(db, lock) == {"update": [], "drop": [], "rename": []}
     assert undo(db, lock, db.execute("SELECT run FROM exports").fetchone()[0], os.unlink)["moved"] == 2
+
+
+def test_adopted_song_is_still_known_after_rename(lib):
+    db, lock, tmp = lib
+    out = (tmp / "out").resolve()
+    (out / "Céline").mkdir(parents=True)
+    shutil.copy(tmp / "src/王菲/01.a.mp3", out / "Céline/a.mp3")
+    db.execute("INSERT INTO settings VALUES('out',?)", (str(out),))
+    assert adopt(db, lock, out) == 1
+    assert apply_changes(db, lock, out)["renamed"] == 1
+    assert db.execute("SELECT path FROM tracks WHERE root=?", (str(out),)).fetchall()[0][0] == "Celine/a.mp3"
+    assert adopt(db, lock, out) == 0
+    (out / "Celine/a.mp3").unlink()                                # 用户拿走后，记录也要跟着去掉
+    adopt(db, lock, out)
+    assert not db.execute("SELECT 1 FROM exports WHERE undone=0").fetchall()
