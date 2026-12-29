@@ -8,10 +8,12 @@ cd vendor/src
 
 FFMPEG=9.1 LAME=3.100 CHROMAPRINT=1.6.2
 
+sha=$(command -v sha256sum || echo "shasum -a 256")      # Windows 只有前者，旧 mac 只有后者
+
 get() {     # 网址 sha256 → 当前文件夹里的文件
   local f="${1##*/}"
   [ -f "$f" ] || curl -fsSL --retry 3 -o "$f" "$1"
-  echo "$2  $f" | shasum -a 256 -c - >&2
+  echo "$2  $f" | $sha -c - >&2
 }
 
 fpcalc() {  # 平台名 扩展名 sha256

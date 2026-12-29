@@ -4,6 +4,12 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      only:
+        description: 只打一个系统的包
+        type: choice
+        default: 全部
+        options: [全部, windows-x64, mac-arm64, mac-intel]
 permissions:
   contents: read
 defaults:
@@ -17,11 +23,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - {os: windows-latest, name: windows-x64}
-          - {os: macos-15, name: mac-arm64}
-          - {os: macos-15-intel, name: mac-intel}
-    runs-on: ${{ matrix.os }}
+        name: ${{ fromJSON(inputs.only && inputs.only != '全部' && format('["{0}"]', inputs.only) || '["windows-x64","mac-arm64","mac-intel"]') }}
+    runs-on: ${{ fromJSON('{"windows-x64":"windows-latest","mac-arm64":"macos-15","mac-intel":"macos-15-intel"}')[matrix.name] }}
     steps:
       - uses: actions/checkout@v7
       - name: 标签要和版本号一致
